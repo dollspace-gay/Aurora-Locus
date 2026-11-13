@@ -16,6 +16,7 @@ mod labeler_access;
 mod protocol;
 mod report_client;
 mod security;
+mod umbrae;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

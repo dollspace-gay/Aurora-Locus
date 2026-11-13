@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Requests for Umbrae's methods (`com.atproto.space.*`,
+  `com.atproto.memberspace.*`, `com.atproto.managedspace.*`) are never
+  forwarded to another service. One Locus has no handler for answers 501
+  `MethodNotImplemented`, with or without an `atproto-proxy` header.
+  Before, they went to the AppView, so their Umbrae records and
+  credentials could have left the server.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
