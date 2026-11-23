@@ -37,7 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and uploads their images (`uploadLabelerBlob`), and Locus reports each
   write back through `tools.cairn.labeler.notifyRecordWritten`. `aurora-locus
   cairn manage` locks an older account to its cairn; `cairn release`
-  unlocks one.
+  unlocks one. A cairn also writes and deletes the account's verifications
+  (`app.bsky.graph.verification`) and badges
+  (`app.nearhorizon.verification.badge`), each at a TID it picks.
 - A `createReport` proxied for an OAuth session carries the session's
   client in the service JWT's `client_id` claim, so a labeler can take
   reports only from the apps it chooses. Password sessions and other

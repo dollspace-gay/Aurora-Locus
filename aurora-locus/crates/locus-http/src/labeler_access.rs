@@ -531,12 +531,24 @@ pub const RELEASE: &str = locus_nsid!("admin.releaseLabelerAccount");
 pub const NOTIFY_WRITTEN: &str = "tools.cairn.labeler.notifyRecordWritten";
 /// What Locus calls on the cairn when an operator releases its account.
 pub const NOTIFY_RELEASED: &str = "tools.cairn.labeler.notifyAccountReleased";
-/// The only records a cairn writes, each at `self`.
+/// The only records a cairn writes: each at `self`, except the
+/// [`TID_KEYED`] ones.
 pub const WRITABLE: &[&str] = &[
     "app.bsky.labeler.service",
     "app.bsky.actor.profile",
     REASON_SET,
+    VERIFICATION,
+    BADGE,
 ];
+/// A verification the account gives another.
+pub const VERIFICATION: &str = "app.bsky.graph.verification";
+/// A badge the account gives another. Locus checks its `$type`, `subject`,
+/// `createdAt` and size, and passes its other fields as they are.
+pub const BADGE: &str = "app.nearhorizon.verification.badge";
+/// The records a cairn keeps many of, each at a TID it picks.
+pub const TID_KEYED: &[&str] = &[VERIFICATION, BADGE];
+/// The largest badge, as JSON.
+const MAX_BADGE_BYTES: usize = 16 * 1024;
 /// A moderation labeler's report reasons. Its lexicon is cairn's, so Locus
 /// checks only its `$type` and size.
 pub const REASON_SET: &str = "tools.cairn.report.reasonSet";
@@ -570,7 +582,13 @@ fn writable(collection: &str, rkey: &str) -> XrpcResult<()> {
             format!("A cairn writes only {}", WRITABLE.join(" and ")),
         ));
     }
-    if rkey != "self" {
+    if TID_KEYED.contains(&collection) {
+        if proto_blue_syntax::Tid::new(rkey).is_err() {
+            return Err(XrpcError::invalid_request(format!(
+                "The record key of {collection} is a TID"
+            )));
+        }
+    } else if rkey != "self" {
         return Err(XrpcError::invalid_request("The record key is self"));
     }
     Ok(())
@@ -625,13 +643,29 @@ pub async fn put_labeler_record(
             "A reason set is a tools.cairn.report.reasonSet of at most 64 KB",
         ));
     }
+    let badge = input.collection == BADGE;
+    if badge
+        && (input.record["$type"] != BADGE
+            || !input.record["subject"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("did:"))
+            || !input.record["createdAt"].is_string()
+            || input.record.to_string().len() > MAX_BADGE_BYTES)
+    {
+        return Err(XrpcError::new(
+            StatusCode::BAD_REQUEST,
+            "InvalidRecord",
+            "A badge is an app.nearhorizon.verification.badge with a subject DID and createdAt, of at most 16 KB",
+        ));
+    }
     let account = managed_target(&s, &cairn, &input.did, true).await?;
     let put = crate::repo::PutRecordInput {
         repo: account.did.clone(),
         collection: input.collection.clone(),
         rkey: input.rkey.clone(),
-        // Locus has no lexicon for the reason set: it's checked above.
-        validate: if reasons { None } else { Some(true) },
+        // Locus has no lexicon for the reason set or the badge: they're
+        // checked above.
+        validate: if reasons || badge { None } else { Some(true) },
         record: input.record,
         swap_record: input.swap_record,
         swap_commit: None,

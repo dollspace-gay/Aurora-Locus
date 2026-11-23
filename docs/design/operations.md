@@ -584,11 +584,16 @@ accounts it manages (403 `NotManagedByThisCairn` otherwise):
   record, swapRecord?}` (`null` = it must not exist yet) and
   `deleteLabelerRecord` (POST) `{did, collection, rkey, swapRecord?}`: only
   `app.bsky.labeler.service`, `app.bsky.actor.profile` and the report
-  reasons `tools.cairn.report.reasonSet`, at `self` (400
-  `CollectionNotAllowed` otherwise). The first two are validated against
-  their lexicons; the reason set, whose lexicon is the cairn's, must have
-  its `$type` and be at most 64 KB (400 `InvalidRecord`). They answer
-  `{uri, cid}` and `{}`.
+  reasons `tools.cairn.report.reasonSet`, at `self`, and the account's
+  verifications `app.bsky.graph.verification` and badges
+  `app.nearhorizon.verification.badge`, each at a TID the cairn picks (400
+  `CollectionNotAllowed` for any other collection, 400 `InvalidRequest`
+  for the wrong kind of key). The labeler, profile and verification
+  records are validated against their lexicons. The reason set, whose
+  lexicon is the cairn's, must have its `$type` and be at most 64 KB. A
+  badge must have its `$type`, a `subject` DID and `createdAt`, and be at
+  most 16 KB; other fields pass as they are (400 `InvalidRecord`). They
+  answer `{uri, cid}` and `{}`.
 - `app.nearhorizon.locus.uploadLabelerBlob?did=` (POST, the bytes as the
   body; `bodyHash` covers them): a PNG or JPEG of at most 1,000,000 bytes,
   30 an hour per account. It answers `{blob}`, as `uploadBlob` does; a blob

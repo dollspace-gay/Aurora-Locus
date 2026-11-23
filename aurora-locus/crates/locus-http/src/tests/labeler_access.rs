@@ -880,6 +880,114 @@ async fn a_cairn_manages_its_labeler_accounts_and_no_one_signs_in() {
     .await;
     assert_eq!(st, StatusCode::OK, "{v}");
 
+    // Verifications and badges: many, each at a TID the cairn picks.
+    let tid = "3jzfcijpj2z2a";
+    let verification = json!({"$type": "app.bsky.graph.verification",
+        "subject": "did:plc:verifiedverifiedverifiedv", "handle": "someone.example.com",
+        "displayName": "Someone", "createdAt": "2026-11-23T00:00:00Z"});
+    let (st, v) = call(
+        PUT_RECORD,
+        json!({"did": labeler, "collection": "app.bsky.graph.verification", "rkey": tid,
+               "record": verification}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let verification_cid = v["cid"].clone();
+    let (st, rec) = h
+        .call(
+            "GET",
+            &format!(
+                "/xrpc/com.atproto.repo.getRecord?repo={labeler}&collection=app.bsky.graph.verification&rkey={tid}"
+            ),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(
+        (st, &rec["value"]["handle"], &rec["cid"]),
+        (
+            StatusCode::OK,
+            &json!("someone.example.com"),
+            &verification_cid
+        )
+    );
+    // Its lexicon is checked.
+    let (st, v) = call(
+        PUT_RECORD,
+        json!({"did": labeler, "collection": "app.bsky.graph.verification", "rkey": "3jzfcijpj2z2b",
+               "record": {"$type": "app.bsky.graph.verification", "subject": "did:plc:x"}}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "missing fields: {v}");
+    // A TID-keyed record isn't at self, and a self record isn't at a TID.
+    let (st, v) = call(
+        PUT_RECORD,
+        json!({"did": labeler, "collection": "app.bsky.graph.verification", "rkey": "self",
+               "record": verification}),
+    )
+    .await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("InvalidRequest")),
+        "{v}"
+    );
+    let (st, v) = call(
+        PUT_RECORD,
+        json!({"did": labeler, "collection": "app.bsky.actor.profile", "rkey": tid,
+               "record": {"$type": "app.bsky.actor.profile", "displayName": "x"}}),
+    )
+    .await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("InvalidRequest")),
+        "{v}"
+    );
+    // A badge: checked loosely, by type, subject, createdAt and size.
+    let badge = |record: Value| {
+        json!({"did": labeler, "collection": "app.nearhorizon.verification.badge",
+               "rkey": "3jzfcijpj2z2c", "record": record})
+    };
+    let (st, v) = call(
+        PUT_RECORD,
+        badge(json!({"$type": "app.nearhorizon.verification.badge",
+                     "subject": "did:plc:verifiedverifiedverifiedv", "badge": "artist",
+                     "handle": "someone.example.com", "displayName": "Someone",
+                     "createdAt": "2026-11-23T00:00:00Z", "futureField": 1})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    for bad in [
+        json!({"$type": "app.bsky.actor.profile", "subject": "did:plc:x", "createdAt": "2026-11-23T00:00:00Z"}),
+        json!({"$type": "app.nearhorizon.verification.badge", "createdAt": "2026-11-23T00:00:00Z"}),
+        json!({"$type": "app.nearhorizon.verification.badge", "subject": "did:plc:x"}),
+        json!({"$type": "app.nearhorizon.verification.badge", "subject": "did:plc:x",
+               "createdAt": "2026-11-23T00:00:00Z", "pad": "x".repeat(17 * 1024)}),
+    ] {
+        let (st, v) = call(PUT_RECORD, badge(bad)).await;
+        assert_eq!(
+            (st, v["error"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("InvalidRecord")),
+            "{v}"
+        );
+    }
+    let (st, v) = call(
+        DELETE_RECORD,
+        json!({"did": labeler, "collection": "app.bsky.graph.verification", "rkey": tid}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, _) = h
+        .call(
+            "GET",
+            &format!(
+                "/xrpc/com.atproto.repo.getRecord?repo={labeler}&collection=app.bsky.graph.verification&rkey={tid}"
+            ),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "deleted");
+
     // Another account is out of reach.
     h.state
         .settings
@@ -900,12 +1008,26 @@ async fn a_cairn_manages_its_labeler_accounts_and_no_one_signs_in() {
         (StatusCode::FORBIDDEN, Some("NotManagedByThisCairn"))
     );
 
-    // Each write was reported, with what it changed.
-    let writes = told(&seen, NOTIFY_WRITTEN, 4).await;
-    let ops: Vec<&str> = writes.iter().filter_map(|w| w["op"].as_str()).collect();
-    assert_eq!(ops, ["blob", "put", "put", "delete"], "{writes:?}");
-    assert_eq!(writes[2]["collection"], "tools.cairn.report.reasonSet");
-    assert_eq!(writes[1]["cid"], profile_cid);
+    // Each write was reported, with what it changed. The notices go out
+    // as each write lands, so they may arrive in any order.
+    let writes = told(&seen, NOTIFY_WRITTEN, 7).await;
+    let mut ops: Vec<&str> = writes.iter().filter_map(|w| w["op"].as_str()).collect();
+    ops.sort_unstable();
+    assert_eq!(
+        ops,
+        ["blob", "delete", "delete", "put", "put", "put", "put"],
+        "{writes:?}"
+    );
+    let reported =
+        |op: &str, f: &dyn Fn(&Value) -> bool| writes.iter().any(|w| w["op"] == op && f(w));
+    assert!(reported("put", &|w| w["collection"]
+        == "tools.cairn.report.reasonSet"));
+    assert!(reported("put", &|w| w["cid"] == profile_cid));
+    assert!(reported("put", &|w| w["rkey"] == json!(tid)
+        && w["cid"] == verification_cid));
+    assert!(reported("delete", &|w| {
+        w["collection"] == "app.bsky.graph.verification" && w["rkey"] == json!(tid)
+    }));
     assert!(
         writes
             .iter()
