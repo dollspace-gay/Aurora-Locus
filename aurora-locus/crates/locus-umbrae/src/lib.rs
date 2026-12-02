@@ -75,6 +75,70 @@ impl CredentialKey {
     }
 }
 
+/// A JSON value as a DRISL value (atproto JSON: no floats; `$bytes` and
+/// `$link` objects stay maps, which policy objects never hold).
+#[must_use]
+pub fn drisl_from_json(v: &serde_json::Value) -> umbrae_core::Value {
+    use serde_json::Value as J;
+    use umbrae_core::Value as D;
+    match v {
+        J::Null => D::Null,
+        J::Bool(b) => D::Bool(*b),
+        J::Number(n) => n.as_i64().map_or(D::Null, D::Integer),
+        J::String(s) => D::Text(s.clone()),
+        J::Array(a) => D::Array(a.iter().map(drisl_from_json).collect()),
+        J::Object(m) => D::Map(
+            m.iter()
+                .map(|(k, v)| (k.clone(), drisl_from_json(v)))
+                .collect(),
+        ),
+    }
+}
+
+/// A DRISL value as JSON (bytes as `$bytes`, links as `$link`).
+#[must_use]
+pub fn drisl_to_json(v: &umbrae_core::Value) -> serde_json::Value {
+    use base64::Engine;
+    use serde_json::{Value as J, json};
+    use umbrae_core::Value as D;
+    match v {
+        D::Null => J::Null,
+        D::Bool(b) => J::Bool(*b),
+        D::Integer(i) => json!(i),
+        D::Float(f) => json!(f),
+        D::Bytes(b) => {
+            json!({"$bytes": base64::engine::general_purpose::STANDARD_NO_PAD.encode(b)})
+        }
+        D::Text(s) => J::String(s.clone()),
+        D::Array(a) => J::Array(a.iter().map(drisl_to_json).collect()),
+        D::Map(m) => J::Object(
+            m.iter()
+                .map(|(k, v)| (k.clone(), drisl_to_json(v)))
+                .collect(),
+        ),
+        D::Link(c) => json!({"$link": c.to_string()}),
+    }
+}
+
+/// A space policy object from JSON, normalized (defaults filled in,
+/// unknown fields dropped).
+pub fn policy_from_json(
+    v: &serde_json::Value,
+) -> Result<umbrae_core::Policy, umbrae_core::PolicyError> {
+    match drisl_from_json(v) {
+        umbrae_core::Value::Map(m) => umbrae_core::Policy::from_map(&m),
+        _ => Err(umbrae_core::PolicyError::Invalid(
+            "policy must be an object",
+        )),
+    }
+}
+
+/// A policy as the JSON object it's stored and answered as.
+#[must_use]
+pub fn policy_to_json(p: &umbrae_core::Policy) -> serde_json::Value {
+    drisl_to_json(&umbrae_core::Value::Map(p.to_map()))
+}
+
 /// The record's contribution to a space repo's set hash.
 pub fn set_hash_element(collection: &str, rkey: &str, cid: &Cid) -> String {
     umbrae_core::lthash::record_element(collection, rkey, &cid.to_string_base32())

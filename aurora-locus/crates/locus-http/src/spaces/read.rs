@@ -72,7 +72,7 @@ pub(crate) fn repo_not_found(repo: &str) -> XrpcError {
 
 /// The `#atproto` key of a credential's issuer (a space authority): held
 /// here for a local account, else from its DID document.
-async fn issuer_key(s: &AppState, iss: &str, refresh: bool) -> Option<String> {
+pub(crate) async fn issuer_key(s: &AppState, iss: &str, refresh: bool) -> Option<String> {
     if let Ok(k) = s.signing_key(iss).await {
         return Some(k.did());
     }

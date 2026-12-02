@@ -14,6 +14,8 @@ proto-blue-lex-data.workspace = true
 proto-blue-lex-cbor.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
+serde_json.workspace = true
+base64.workspace = true
 # The curve types umbrae-core's KEM functions take (its 0.13 line, not the
 # 0.14 the rest of locus uses through proto-blue).
 p256 = { version = "0.13", default-features = false, features = ["ecdh", "arithmetic", "ecdsa"] }

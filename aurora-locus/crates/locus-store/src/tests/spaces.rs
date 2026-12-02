@@ -65,13 +65,20 @@ async fn spaces_keep_their_tombstones() {
         assert_eq!(gone.deleted_at, Some(2_000), "{n}: the tombstone stays");
         assert_eq!(s.space_policy(SPACE).await.unwrap(), None, "{n}");
 
-        // The ref can never be used again.
+        // Created again, the tombstone comes back to life (as the reference).
         let mut tx = s.begin().await.unwrap();
-        assert!(
-            tx.create_space(&space(SPACE, "main"), "{}").await.is_err(),
+        tx.create_space(&space(SPACE, "main"), "{}").await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(
+            s.space(SPACE).await.unwrap().unwrap().deleted_at,
+            None,
             "{n}"
         );
-        tx.rollback().await.unwrap();
+        assert_eq!(
+            s.space_policy(SPACE).await.unwrap().as_deref(),
+            Some("{}"),
+            "{n}"
+        );
     }
 }
 

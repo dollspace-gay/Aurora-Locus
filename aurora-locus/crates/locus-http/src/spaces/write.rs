@@ -123,8 +123,15 @@ fn check_collection(collection: &str) -> XrpcResult<()> {
     Ok(())
 }
 
-fn prepare(s: &AppState, w: &SpaceWrite, validate: Option<bool>) -> XrpcResult<Prepared> {
-    check_collection(w.collection())?;
+fn prepare(
+    s: &AppState,
+    w: &SpaceWrite,
+    validate: Option<bool>,
+    publishing: bool,
+) -> XrpcResult<Prepared> {
+    if !publishing {
+        check_collection(w.collection())?;
+    }
     let limit = crate::repo::record_limit(s).min(MAX_RECORD_BYTES);
     let (rkey, value) = match w {
         SpaceWrite::Create { rkey, value, .. } => (
@@ -164,12 +171,35 @@ pub async fn apply_space_writes(
     writes: &[SpaceWrite],
     validate: Option<bool>,
 ) -> XrpcResult<Option<SpaceWriteOutcome>> {
+    apply(s, repo, space, writes, validate, false).await
+}
+
+/// The PDS's own writes of a space's published configuration (the policy
+/// and member records) into the authority's repo: the one path that may
+/// write those collections.
+pub(crate) async fn apply_published_writes(
+    s: &AppState,
+    authority: &str,
+    space: &SpaceRef,
+    writes: &[SpaceWrite],
+) -> XrpcResult<Option<SpaceWriteOutcome>> {
+    apply(s, authority, space, writes, None, true).await
+}
+
+async fn apply(
+    s: &AppState,
+    repo: &str,
+    space: &SpaceRef,
+    writes: &[SpaceWrite],
+    validate: Option<bool>,
+    publishing: bool,
+) -> XrpcResult<Option<SpaceWriteOutcome>> {
     if writes.is_empty() {
         return Ok(None);
     }
     let prepared = writes
         .iter()
-        .map(|w| prepare(s, w, validate))
+        .map(|w| prepare(s, w, validate, publishing))
         .collect::<XrpcResult<Vec<_>>>()?;
     let space_uri = space.to_string();
 
@@ -328,11 +358,13 @@ pub async fn apply_space_writes(
     tx.append_space_ops(repo, &space_uri, &rev, &ops).await?;
     tx.commit().await?;
     crate::repo::finish_moves(s, &moves).await;
-    Ok(Some(SpaceWriteOutcome {
+    let outcome = SpaceWriteOutcome {
         rev,
         data: set.digest(),
         results,
-    }))
+    };
+    super::notify::after_write(s, repo, space, &outcome).await;
+    Ok(Some(outcome))
 }
 
 /// Deletes every record of `repo`'s repo in `space`, but for the published
@@ -389,11 +421,13 @@ pub async fn clear_space_records(
     )
     .await?;
     tx.commit().await?;
-    Ok(Some(SpaceWriteOutcome {
+    let outcome = SpaceWriteOutcome {
         rev,
         data: set.digest(),
         results: Vec::new(),
-    }))
+    };
+    super::notify::after_write(s, repo, space, &outcome).await;
+    Ok(Some(outcome))
 }
 
 // ---------------------------------------------------------------- XRPC

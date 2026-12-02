@@ -551,6 +551,7 @@ impl Node {
                 self.spawn_plc_key_scan(Arc::clone(&state));
             }
             self.spawn_backup_schedule(Arc::clone(&state));
+            self.spawn_space_notices(Arc::clone(&state));
             self.spawn_hostname_migration(Arc::clone(&state));
             self.spawn_blob_migration(Arc::clone(&state));
             self.spawn_account_jobs(Arc::clone(&state));
@@ -1318,6 +1319,44 @@ impl Node {
                             tokio::select! {
                                 () = cancel.cancelled() => return Ok(()),
                                 () = tokio::time::sleep(Duration::from_secs(wait)) => {}
+                            }
+                        }
+                    }
+                },
+            )));
+    }
+
+    /// Retries space notices that didn't arrive (write notices to space
+    /// hosts, expiry and deletion notices to syncers), on one node at a time.
+    fn spawn_space_notices(&mut self, state: Arc<AppState>) {
+        const NAME: &str = "space-notices";
+        const EVERY: Duration = Duration::from_secs(10);
+        self.tasks
+            .push(tokio::spawn(locus_store::runtime::run_leased(
+                self.store.clone(),
+                NAME.into(),
+                self.node_id.clone(),
+                DEFAULT_LEASE_TTL,
+                self.cancel.clone(),
+                move |_lease, cancel| {
+                    let state = Arc::clone(&state);
+                    async move {
+                        loop {
+                            // Keep going while there's a backlog.
+                            let result = loop {
+                                match locus_http::spaces::notify::retry_pass(&state).await {
+                                    Ok(n) if n > 0 && !cancel.is_cancelled() => {}
+                                    other => break other,
+                                }
+                            };
+                            if let Err(e) = &result {
+                                tracing::warn!("space notices: {e}");
+                            }
+                            let err = result.as_ref().err().map(ToString::to_string);
+                            let _ = state.store.record_job_run(NAME, err.as_deref(), None).await;
+                            tokio::select! {
+                                () = cancel.cancelled() => return Ok(()),
+                                () = tokio::time::sleep(EVERY) => {}
                             }
                         }
                     }

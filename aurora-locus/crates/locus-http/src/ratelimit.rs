@@ -443,6 +443,22 @@ pub async fn limit_space_write(s: &AppState, did: &str, points: i64) -> XrpcResu
     limit(s, &[(hour, did, points), (day, did, points)]).await
 }
 
+/// Write notices from other PDSes, per issuing repo (the reference's
+/// 1500 an hour and 10000 a day).
+pub async fn limit_space_notify(s: &AppState, iss: &str) -> XrpcResult<()> {
+    let hour = Bucket {
+        name: "space-notify-hour",
+        window_ms: HOUR,
+        points: 1500,
+    };
+    let day = Bucket {
+        name: "space-notify-day",
+        window_ms: DAY,
+        points: 10_000,
+    };
+    limit(s, &[(hour, iss, 1), (day, iss, 1)]).await
+}
+
 // ---------------------------------------------------------------- client IP
 
 /// Whether `ip` is in `cidr` (`a.b.c.d/n`, `x::/n`, or a bare address).

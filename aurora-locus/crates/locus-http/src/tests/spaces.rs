@@ -756,3 +756,557 @@ async fn a_space_blob_is_served_only_through_the_space() {
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }
+
+async fn account(h: &Harness, name: &str) -> (String, String) {
+    let a = h
+        .create_account(
+            &format!("{name}.pds.example.com"),
+            &format!("{name}@example.com"),
+            "pw",
+        )
+        .await;
+    (
+        a["did"].as_str().unwrap().to_owned(),
+        a["accessJwt"].as_str().unwrap().to_owned(),
+    )
+}
+
+/// The writer set: (did, removed), in space rev order.
+async fn writers(h: &Harness, space: &str) -> Vec<(String, bool)> {
+    h.state
+        .store
+        .list_space_writers(space, "", 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(d, _, _, _, removed)| (d, removed))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_authority_runs_a_memberspace() {
+    let h = harness(false).await;
+    let (owner, owner_jwt) = account(&h, "hosty").await;
+    let (member, member_jwt) = account(&h, "membery").await;
+    let (outsider, outsider_jwt) = account(&h, "outsidery").await;
+
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createSpace",
+            Some(&owner_jwt),
+            json!({"spaceType": "com.example.room", "skey": "club", "policy": {
+                "$type": "com.atproto.memberspace.policy", "publishPolicy": true, "publishMembers": true,
+                "unknownField": 1}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let space = v["space"].as_str().unwrap().to_owned();
+    assert_eq!(space, format!("at:space/{owner}/com.example.room/club"));
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createSpace",
+            Some(&owner_jwt),
+            json!({"spaceType": "com.example.room", "skey": "club", "policy": {"$type": "com.atproto.personalspace.policy"}}),
+        )
+        .await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("SpaceAlreadyExists"))
+    );
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createSpace",
+            Some(&owner_jwt),
+            json!({"spaceType": "com.example.room", "policy": {"$type": "com.example.policy"}}),
+        )
+        .await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("UnsupportedPolicy"))
+    );
+
+    // getSpace: the normalized policy (defaults in, unknown fields out).
+    let (st, v) = h
+        .call(
+            "GET",
+            &format!("/xrpc/com.atproto.space.getSpace?space={}", q(&space)),
+            Some(&owner_jwt),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["policy"],
+        json!({"$type": "com.atproto.memberspace.policy", "publicRead": false, "publicWrite": false,
+            "publishPolicy": true, "publishMembers": true})
+    );
+    // The policy is published in the authority's repo in the space, and
+    // that write put the authority in the writer set.
+    let rec = h
+        .state
+        .store
+        .space_record(&owner, &space, "com.atproto.space.policy", "self")
+        .await
+        .unwrap();
+    assert!(rec.is_some());
+    assert_eq!(writers(&h, &space).await, [(owner.clone(), false)]);
+
+    // Members, published too.
+    let (st, v) = h
+        .post(
+            "com.atproto.memberspace.putMembers",
+            Some(&owner_jwt),
+            json!({"space": space, "members": [{"did": member, "read": true, "write": true}]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(
+        h.state
+            .store
+            .space_record(&owner, &space, "com.atproto.memberspace.member", &member)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let (_, v) = h
+        .call(
+            "GET",
+            &format!(
+                "/xrpc/com.atproto.memberspace.listMembers?space={}",
+                q(&space)
+            ),
+            Some(&owner_jwt),
+            None,
+        )
+        .await;
+    assert_eq!(
+        v["members"],
+        json!([{"did": member, "read": true, "write": true}])
+    );
+    // Only the authority manages it.
+    let (st, v) = h
+        .post(
+            "com.atproto.memberspace.putMembers",
+            Some(&member_jwt),
+            json!({"space": space, "members": [{"did": outsider, "read": true, "write": true}]}),
+        )
+        .await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("NotAuthorized"))
+    );
+
+    // A member's write puts it in the writer set; an outsider's write
+    // commits in its own repo but doesn't count.
+    let write = |jwt: &str, did: &str| {
+        let body = json!({"space": space, "repo": did, "collection": "com.example.note", "record": note("hi")});
+        let (h, jwt) = (&h, jwt.to_owned());
+        async move {
+            h.post("com.atproto.space.createRecord", Some(&jwt), body)
+                .await
+        }
+    };
+    let (st, v) = write(&member_jwt, &member).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, v) = write(&outsider_jwt, &outsider).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let set = writers(&h, &space).await;
+    assert!(set.contains(&(member.clone(), false)), "{set:?}");
+    assert!(!set.iter().any(|(d, _)| *d == outsider), "{set:?}");
+
+    // A syncer lists the writer set with a credential addressed to the
+    // authority.
+    let key = locus_umbrae::CredentialKey::generate();
+    let cred = credential(&h, &owner, &space, &key).await;
+    let (st, _, body) = syncer_get(
+        &h,
+        &format!("/xrpc/com.atproto.space.listWriters?space={}", q(&space)),
+        &cred,
+        &key,
+        &owner,
+        None,
+    )
+    .await;
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let repos: Vec<&str> = v["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["repo"].as_str().unwrap())
+        .collect();
+    assert!(
+        repos.contains(&member.as_str()) && repos.contains(&owner.as_str()),
+        "{v}"
+    );
+
+    // Losing write takes the member out of the set.
+    let (st, _) = h
+        .post(
+            "com.atproto.memberspace.putMembers",
+            Some(&owner_jwt),
+            json!({"space": space, "members": [{"did": member, "read": true, "write": false}]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(writers(&h, &space).await.contains(&(member.clone(), true)));
+
+    // A change of policy type drops the members and withdraws their records.
+    let (st, v) = h
+        .post(
+            "com.atproto.space.updateSpace",
+            Some(&owner_jwt),
+            json!({"space": space, "policy": {"$type": "com.atproto.personalspace.policy"}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(
+        h.state
+            .store
+            .space_record(&owner, &space, "com.atproto.memberspace.member", &member)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        h.state
+            .store
+            .space_record(&owner, &space, "com.atproto.space.policy", "self")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        h.state.store.space_member(&space, &member).await.unwrap(),
+        None
+    );
+
+    // Deleting it: a tombstone, the authority's repo gone.
+    let (st, _) = h
+        .post(
+            "com.atproto.space.deleteSpace",
+            Some(&owner_jwt),
+            json!({"space": space}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        h.state
+            .store
+            .space(&space)
+            .await
+            .unwrap()
+            .unwrap()
+            .deleted_at
+            .is_some()
+    );
+    assert!(
+        h.state
+            .store
+            .space_repo_state(&owner, &space)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (st, v) = h
+        .call(
+            "GET",
+            &format!("/xrpc/com.atproto.space.getSpace?space={}", q(&space)),
+            Some(&owner_jwt),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("SpaceNotFound"))
+    );
+}
+
+#[tokio::test]
+async fn members_get_credentials_through_their_delegation() {
+    let h = harness(false).await;
+    let (owner, owner_jwt) = account(&h, "credy").await;
+    let (member, member_jwt) = account(&h, "credmember").await;
+    let (_, outsider_jwt) = account(&h, "credout").await;
+    let (_, v) = h
+        .post(
+            "com.atproto.space.createSpace",
+            Some(&owner_jwt),
+            json!({"spaceType": "com.example.room", "skey": "private",
+                "policy": {"$type": "com.atproto.memberspace.policy"}}),
+        )
+        .await;
+    let space = v["space"].as_str().unwrap().to_owned();
+    h.post(
+        "com.atproto.memberspace.putMembers",
+        Some(&owner_jwt),
+        json!({"space": space, "members": [{"did": member, "read": true, "write": true}]}),
+    )
+    .await;
+    let (st, _) = h
+        .post(
+            "com.atproto.space.createRecord",
+            Some(&owner_jwt),
+            json!({"space": space, "repo": owner, "collection": "com.example.note", "record": note("for members")}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let delegation = |jwt: &str| {
+        let (h, jwt, space) = (&h, jwt.to_owned(), space.clone());
+        async move {
+            let (_, v) = h
+                .call(
+                    "GET",
+                    &format!(
+                        "/xrpc/com.atproto.space.getDelegationToken?space={}",
+                        q(&space)
+                    ),
+                    Some(&jwt),
+                    None,
+                )
+                .await;
+            v["token"].as_str().unwrap().to_owned()
+        }
+    };
+    let key = locus_umbrae::CredentialKey::generate();
+    let authorize = |token: Option<String>| {
+        let (h, space, ck) = (&h, space.clone(), key.did_key());
+        async move {
+            let mut body = json!({"space": space, "credentialKey": ck});
+            if let Some(t) = token {
+                body["delegationToken"] = json!(t);
+            }
+            h.post("com.atproto.space.authorizeSpaceSync", None, body)
+                .await
+        }
+    };
+
+    // A member's delegation: a credential, which reads the space's repos.
+    let token = delegation(&member_jwt).await;
+    let (st, v) = authorize(Some(token.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let cred = v["credential"].as_str().unwrap().to_owned();
+    assert!(v["spaceRev"].is_string(), "{v}");
+    let kem_key = h
+        .state
+        .store
+        .kem_key(&owner)
+        .await
+        .unwrap()
+        .unwrap()
+        .did_key;
+    let ask = locus_umbrae::umbrae_core::mac::format_mac_request(
+        locus_umbrae::umbrae_core::mac::MacProfile::Commit,
+        &locus_umbrae::umbrae_core::kem::encapsulate(&kem_key)
+            .unwrap()
+            .key_share,
+    );
+    let (st, _, body) = syncer_get(
+        &h,
+        &format!(
+            "/xrpc/com.atproto.space.getRepo?space={}&repo={}",
+            q(&space),
+            q(&owner)
+        ),
+        &cred,
+        &key,
+        &owner,
+        Some(&ask),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    // A delegation token works once.
+    let (st, v) = authorize(Some(token)).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("InvalidDelegationToken"))
+    );
+    // An outsider, or no delegation at all: as though there were no space.
+    let (st, v) = authorize(Some(delegation(&outsider_jwt).await)).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("SpaceNotFound"))
+    );
+    let (st, v) = authorize(None).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("SpaceNotFound"))
+    );
+    // A deleted space says so, to anyone.
+    h.post(
+        "com.atproto.space.deleteSpace",
+        Some(&owner_jwt),
+        json!({"space": space}),
+    )
+    .await;
+    let (st, v) = authorize(None).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("SpaceDeleted"))
+    );
+}
+
+#[tokio::test]
+async fn a_managed_space_fails_closed_when_its_app_is_away() {
+    let h = harness(false).await;
+    let (owner, owner_jwt) = account(&h, "managey").await;
+    let (writer, writer_jwt) = account(&h, "writey").await;
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createSpace",
+            Some(&owner_jwt),
+            json!({"spaceType": "com.example.room", "skey": "managed", "policy": {
+                "$type": "com.atproto.managedspace.policy", "managingApp": "did:web:app.invalid#svc"}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let space = v["space"].as_str().unwrap().to_owned();
+    // The write commits; telling the host fails upstream (no app to ask),
+    // so the notice waits for a retry rather than being refused.
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createRecord",
+            Some(&writer_jwt),
+            json!({"space": space, "repo": writer, "collection": "com.example.note", "record": note("x")}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(writers(&h, &space).await.iter().all(|(d, _)| *d != writer));
+    let queued = h.state.store.due_repo_notifies(i64::MAX, 10).await.unwrap();
+    assert!(
+        queued
+            .iter()
+            .any(|(r, sp, ..)| *r == writer && *sp == space),
+        "{queued:?}"
+    );
+    // The authority itself never needs the app.
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createRecord",
+            Some(&owner_jwt),
+            json!({"space": space, "repo": owner, "collection": "com.example.note", "record": note("x")}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(writers(&h, &space).await.contains(&(owner.clone(), false)));
+}
+
+#[tokio::test]
+async fn a_space_moves_by_its_archives() {
+    let h = harness(false).await;
+    let (owner, owner_jwt) = account(&h, "movey").await;
+    let (member, _) = account(&h, "movemember").await;
+    let (_, v) = h
+        .post(
+            "com.atproto.space.createSpace",
+            Some(&owner_jwt),
+            json!({"spaceType": "com.example.room", "skey": "moving", "policy": {
+                "$type": "com.atproto.memberspace.policy", "publishPolicy": true}}),
+        )
+        .await;
+    let space = v["space"].as_str().unwrap().to_owned();
+    h.post(
+        "com.atproto.memberspace.putMembers",
+        Some(&owner_jwt),
+        json!({"space": space, "members": [{"did": member, "read": true, "write": false}]}),
+    )
+    .await;
+    for rkey in ["3jzfcijpj2z2a", "3jzfcijpj2z2b"] {
+        h.post(
+            "com.atproto.space.createRecord",
+            Some(&owner_jwt),
+            json!({"space": space, "repo": owner, "collection": "com.example.note", "rkey": rkey, "record": note(rkey)}),
+        )
+        .await;
+    }
+    let base = format!("space={}&repo={}", q(&space), q(&owner));
+    let (st, _, star) = h
+        .raw(
+            "GET",
+            &format!("/xrpc/com.atproto.space.getRepo?{base}"),
+            Some(&owner_jwt),
+            Vec::new(),
+            &[],
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, meta) = h
+        .raw(
+            "GET",
+            &format!(
+                "/xrpc/com.atproto.space.exportSpaceMeta?space={}",
+                q(&space)
+            ),
+            Some(&owner_jwt),
+            Vec::new(),
+            &[],
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Gone here, then brought back from the archives.
+    h.post(
+        "com.atproto.space.deleteSpace",
+        Some(&owner_jwt),
+        json!({"space": space}),
+    )
+    .await;
+    let star_ct = [("content-type", "application/vnd.dasl.star")];
+    let (st, _, body) = h
+        .raw(
+            "POST",
+            "/xrpc/com.atproto.space.importSpaceMeta",
+            Some(&owner_jwt),
+            meta,
+            &star_ct,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(
+        h.state.store.space_member(&space, &member).await.unwrap(),
+        Some((true, false))
+    );
+    let (st, _, body) = h
+        .raw(
+            "POST",
+            "/xrpc/com.atproto.space.importRepo",
+            Some(&owner_jwt),
+            star.clone(),
+            &star_ct,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let records = h
+        .state
+        .store
+        .list_space_records(&owner, &space, Some("com.example.note"), None, 10)
+        .await
+        .unwrap();
+    assert_eq!(records.len(), 2);
+    // The policy record is published again from the configuration.
+    assert!(
+        h.state
+            .store
+            .space_record(&owner, &space, "com.atproto.space.policy", "self")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // Another account's archive isn't this account's to import.
+    let (_, other_jwt) = account(&h, "moveother").await;
+    let (st, _, body) = h
+        .raw(
+            "POST",
+            "/xrpc/com.atproto.space.importRepo",
+            Some(&other_jwt),
+            star,
+            &star_ct,
+        )
+        .await;
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("RepoMismatch"))
+    );
+}

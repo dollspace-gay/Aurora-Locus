@@ -146,6 +146,14 @@ pub struct SpaceOp {
     pub prev: Option<String>,
 }
 
+/// A writer-set row: (did, space rev, repo rev, data, removed).
+pub type WriterRow = (String, String, String, Vec<u8>, bool);
+/// A queued write notice: (repo, space, rev, data, attempts, expires at).
+pub type RepoNotifyRow = (String, String, String, Vec<u8>, i64, i64);
+/// A queued syncer notice: (space, endpoint, token, notice, attempts,
+/// expires at).
+pub type SyncerNoticeRow = (String, String, String, String, i64, i64);
+
 /// (rev, idx, collection, rkey, cid, prev)
 type OpRow = (String, i64, String, String, Option<String>, Option<String>);
 
@@ -166,9 +174,14 @@ impl Tx {
     /// Records a new space and its policy. Fails (a storage error on the
     /// primary key) if the ref was ever used here, tombstone included.
     pub async fn create_space(&mut self, space: &Space, policy_json: &str) -> CoreResult<()> {
+        // A deleted space's ref can be used again (as the reference): its
+        // tombstone comes back to life.
         on_tx!(
             self,
-            format!("INSERT INTO space ({SPACE_COLS}) VALUES ($1, $2, $3, $4, $5, NULL)"),
+            format!(
+                "INSERT INTO space ({SPACE_COLS}) VALUES ($1, $2, $3, $4, $5, NULL) \
+                 ON CONFLICT (uri) DO UPDATE SET deleted_at = NULL"
+            ),
             |q, ex| sqlx::query(q)
                 .bind(&space.uri)
                 .bind(&space.authority)
@@ -220,9 +233,11 @@ impl Tx {
         )
     }
 
-    /// Tombstones a space: its row stays with `deleted_at` set, and its
-    /// policy and members go. The authority's records in it go with
-    /// [`Tx::clear_space_repo`]. Returns false if there's no live space.
+    /// Tombstones a space: its row stays with `deleted_at` set; its policy,
+    /// members, writers and registrations go, and so does the authority's
+    /// own repo in it (records, blob links, op log). Returns false if
+    /// there's no live space. The caller marks the authority's blobs that
+    /// lost their last link unreferenced.
     pub async fn tombstone_space(&mut self, uri: &str, at: i64) -> CoreResult<bool> {
         let n = on_tx!(
             self,
@@ -235,7 +250,21 @@ impl Tx {
                 .map(|r| r.rows_affected())
                 .map_err(db_err)
         )?;
-        for table in ["space_policy WHERE uri", "space_member WHERE space"] {
+        let authority: Option<String> = on_tx!(
+            self,
+            "SELECT authority FROM space WHERE uri = $1",
+            |q, ex| sqlx::query_scalar(q)
+                .bind(uri)
+                .fetch_optional(ex)
+                .await
+                .map_err(db_err)
+        )?;
+        for table in [
+            "space_policy WHERE uri",
+            "space_member WHERE space",
+            "space_writer WHERE space",
+            "space_notify_registration WHERE space",
+        ] {
             on_tx!(self, format!("DELETE FROM {table} = $1"), |q, ex| {
                 sqlx::query(q)
                     .bind(uri)
@@ -244,6 +273,26 @@ impl Tx {
                     .map(|_| ())
                     .map_err(db_err)
             })?;
+        }
+        if let Some(authority) = authority {
+            for table in [
+                "space_record",
+                "space_record_blob",
+                "space_oplog",
+                "space_repo",
+            ] {
+                on_tx!(
+                    self,
+                    format!("DELETE FROM {table} WHERE repo = $1 AND space = $2"),
+                    |q, ex| sqlx::query(q)
+                        .bind(&authority)
+                        .bind(uri)
+                        .execute(ex)
+                        .await
+                        .map(|_| ())
+                        .map_err(db_err)
+                )?;
+            }
         }
         Ok(n == 1)
     }
@@ -449,6 +498,230 @@ impl Tx {
                 .bind(space)
                 .bind(collection)
                 .bind(rkey)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// The latest space rev the space's writer set recorded (removed
+    /// writers included).
+    pub async fn space_rev_for_update(&mut self, space: &str) -> CoreResult<Option<String>> {
+        on_tx!(
+            self,
+            "SELECT MAX(space_rev) FROM space_writer WHERE space = $1",
+            |q, ex| sqlx::query_scalar(q)
+                .bind(space)
+                .fetch_one(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Marks a writer removed under `space_rev`. Returns false when it
+    /// isn't a writer, or was already removed.
+    pub async fn remove_space_writer(
+        &mut self,
+        space: &str,
+        did: &str,
+        space_rev: &str,
+        at: i64,
+    ) -> CoreResult<bool> {
+        on_tx!(
+            self,
+            "UPDATE space_writer SET removed_at = $4, space_rev = $3 \
+             WHERE space = $1 AND did = $2 AND removed_at IS NULL",
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .bind(did)
+                .bind(space_rev)
+                .bind(at)
+                .execute(ex)
+                .await
+                .map(|r| r.rows_affected() == 1)
+                .map_err(db_err)
+        )
+    }
+
+    /// A writer's row: (repo rev, removed at).
+    pub async fn space_writer(
+        &mut self,
+        space: &str,
+        did: &str,
+    ) -> CoreResult<Option<(String, Option<i64>)>> {
+        on_tx!(
+            self,
+            "SELECT repo_rev, removed_at FROM space_writer WHERE space = $1 AND did = $2",
+            |q, ex| sqlx::query_as(q)
+                .bind(space)
+                .bind(did)
+                .fetch_optional(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Records a writer's latest write under `space_rev`, back in the set
+    /// if it had been removed.
+    pub async fn put_space_writer(
+        &mut self,
+        space: &str,
+        did: &str,
+        space_rev: &str,
+        repo_rev: &str,
+        data: &[u8],
+    ) -> CoreResult<()> {
+        on_tx!(
+            self,
+            "INSERT INTO space_writer (space, did, space_rev, repo_rev, data, removed_at) \
+             VALUES ($1, $2, $3, $4, $5, NULL) ON CONFLICT (space, did) DO UPDATE SET \
+             space_rev = excluded.space_rev, repo_rev = excluded.repo_rev, data = excluded.data, \
+             removed_at = NULL",
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .bind(did)
+                .bind(space_rev)
+                .bind(repo_rev)
+                .bind(data)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// Adds or renews a notification registration until `expires_at`.
+    pub async fn put_space_registration(
+        &mut self,
+        space: &str,
+        endpoint: &str,
+        token: &str,
+        expires_at: i64,
+    ) -> CoreResult<()> {
+        on_tx!(
+            self,
+            "INSERT INTO space_notify_registration (space, endpoint, token, expires_at, expiry_notified) \
+             VALUES ($1, $2, $3, $4, FALSE) ON CONFLICT (space, endpoint, token) DO UPDATE SET \
+             expires_at = excluded.expires_at, expiry_notified = FALSE",
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .bind(endpoint)
+                .bind(token)
+                .bind(expires_at)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// Claims the registrations that lapsed and haven't been told (each
+    /// once): (endpoint, token).
+    pub async fn claim_lapsed_registrations(
+        &mut self,
+        space: &str,
+        now: i64,
+    ) -> CoreResult<Vec<(String, String)>> {
+        on_tx!(
+            self,
+            "UPDATE space_notify_registration SET expiry_notified = TRUE \
+             WHERE space = $1 AND expires_at <= $2 AND NOT expiry_notified RETURNING endpoint, token",
+            |q, ex| sqlx::query_as(q)
+                .bind(space)
+                .bind(now)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Replaces a space's writer set with the one its previous host
+    /// exported: (did, repo rev, data, space rev).
+    pub async fn import_space_writers(
+        &mut self,
+        space: &str,
+        writers: &[(String, String, Vec<u8>, String)],
+    ) -> CoreResult<()> {
+        on_tx!(
+            self,
+            "DELETE FROM space_writer WHERE space = $1",
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )?;
+        for (did, repo_rev, data, space_rev) in writers {
+            self.put_space_writer(space, did, space_rev, repo_rev, data)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Adds or changes a memberspace member.
+    pub async fn put_space_member(
+        &mut self,
+        space: &str,
+        did: &str,
+        read: bool,
+        write: bool,
+    ) -> CoreResult<()> {
+        on_tx!(
+            self,
+            "INSERT INTO space_member (space, did, read, write) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (space, did) DO UPDATE SET read = excluded.read, write = excluded.write",
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .bind(did)
+                .bind(read)
+                .bind(write)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// Removes a member. Returns whether it was one.
+    pub async fn remove_space_member(&mut self, space: &str, did: &str) -> CoreResult<bool> {
+        on_tx!(
+            self,
+            "DELETE FROM space_member WHERE space = $1 AND did = $2",
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .bind(did)
+                .execute(ex)
+                .await
+                .map(|r| r.rows_affected() == 1)
+                .map_err(db_err)
+        )
+    }
+
+    /// Removes every member (a change of policy type discards the list).
+    pub async fn remove_all_space_members(&mut self, space: &str) -> CoreResult<()> {
+        on_tx!(
+            self,
+            "DELETE FROM space_member WHERE space = $1",
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// Every member of a space: (did, read, write).
+    pub async fn all_space_members(
+        &mut self,
+        space: &str,
+    ) -> CoreResult<Vec<(String, bool, bool)>> {
+        on_tx!(
+            self,
+            "SELECT did, read, write FROM space_member WHERE space = $1 ORDER BY did",
+            |q, ex| sqlx::query_as(q)
+                .bind(space)
                 .fetch_all(ex)
                 .await
                 .map_err(db_err)
@@ -746,6 +1019,323 @@ impl Store {
             |q, ex| sqlx::query_scalar(q)
                 .bind(space)
                 .fetch_one(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// A page of a space's writer set in space rev order, after `after`:
+    /// (did, space rev, repo rev, data, removed).
+    pub async fn list_space_writers(
+        &self,
+        space: &str,
+        after: &str,
+        limit: i64,
+    ) -> CoreResult<Vec<WriterRow>> {
+        type Raw = (String, String, String, Vec<u8>, Option<i64>);
+        let rows: Vec<Raw> = on_pool!(
+            self,
+            "SELECT did, space_rev, repo_rev, data, removed_at FROM space_writer \
+             WHERE space = $1 AND space_rev > $2 ORDER BY space_rev LIMIT $3",
+            |q, ex| sqlx::query_as(q)
+                .bind(space)
+                .bind(after)
+                .bind(limit)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(|(d, sr, rr, data, removed)| (d, sr, rr, data, removed.is_some()))
+            .collect())
+    }
+
+    /// A space's notification registrations: (endpoint, token, expires at).
+    /// Lapsed ones only with `lapsed`.
+    pub async fn space_registrations(
+        &self,
+        space: &str,
+        lapsed: bool,
+    ) -> CoreResult<Vec<(String, String, i64)>> {
+        on_pool!(
+            self,
+            format!(
+                "SELECT endpoint, token, expires_at FROM space_notify_registration \
+                 WHERE space = $1 AND ($2 OR expires_at > {PG_NOW_MS})"
+            ),
+            |q, ex| sqlx::query_as(q)
+                .bind(space)
+                .bind(lapsed)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Whether a registration exists (lapsed or not).
+    pub async fn space_registration_exists(
+        &self,
+        space: &str,
+        endpoint: &str,
+        token: &str,
+    ) -> CoreResult<bool> {
+        on_pool!(
+            self,
+            "SELECT EXISTS (SELECT 1 FROM space_notify_registration \
+             WHERE space = $1 AND endpoint = $2 AND token = $3)",
+            |q, ex| sqlx::query_scalar(q)
+                .bind(space)
+                .bind(endpoint)
+                .bind(token)
+                .fetch_one(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Drops a registration (a refused sync, or an abandoned expiry notice
+    /// when `only_lapsed`).
+    pub async fn remove_space_registration(
+        &self,
+        space: &str,
+        endpoint: &str,
+        token: &str,
+        only_lapsed: bool,
+    ) -> CoreResult<()> {
+        on_pool!(
+            self,
+            format!(
+                "DELETE FROM space_notify_registration WHERE space = $1 AND endpoint = $2 \
+                 AND token = $3 AND (NOT $4 OR expires_at <= {PG_NOW_MS})"
+            ),
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .bind(endpoint)
+                .bind(token)
+                .bind(only_lapsed)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// Queues a notifyRepoUpdate for retry, keeping the newest rev of each
+    /// (repo, space); a newer rev resets the schedule.
+    pub async fn queue_repo_notify(
+        &self,
+        repo: &str,
+        space: &str,
+        repo_rev: &str,
+        data: &[u8],
+        retry_at: i64,
+        expires_at: i64,
+    ) -> CoreResult<()> {
+        on_pool!(
+            self,
+            "INSERT INTO space_repo_notify_retry (repo, space, repo_rev, data, attempts, retry_at, expires_at) \
+             VALUES ($1, $2, $3, $4, 1, $5, $6) ON CONFLICT (repo, space) DO UPDATE SET \
+             repo_rev = excluded.repo_rev, data = excluded.data, attempts = 1, \
+             retry_at = excluded.retry_at, expires_at = excluded.expires_at \
+             WHERE space_repo_notify_retry.repo_rev < excluded.repo_rev",
+            |q, ex| sqlx::query(q)
+                .bind(repo)
+                .bind(space)
+                .bind(repo_rev)
+                .bind(data)
+                .bind(retry_at)
+                .bind(expires_at)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// notifyRepoUpdates due for a retry: (repo, space, rev, data, attempts, expires at).
+    pub async fn due_repo_notifies(&self, now: i64, limit: i64) -> CoreResult<Vec<RepoNotifyRow>> {
+        on_pool!(
+            self,
+            "SELECT repo, space, repo_rev, data, attempts, expires_at FROM space_repo_notify_retry \
+             WHERE retry_at <= $1 ORDER BY retry_at LIMIT $2",
+            |q, ex| sqlx::query_as(q)
+                .bind(now)
+                .bind(limit)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Done with a queued notifyRepoUpdate up to `repo_rev` (a newer one
+    /// queued meanwhile stays).
+    pub async fn finish_repo_notify(
+        &self,
+        repo: &str,
+        space: &str,
+        repo_rev: &str,
+    ) -> CoreResult<()> {
+        on_pool!(
+            self,
+            "DELETE FROM space_repo_notify_retry WHERE repo = $1 AND space = $2 AND repo_rev <= $3",
+            |q, ex| sqlx::query(q)
+                .bind(repo)
+                .bind(space)
+                .bind(repo_rev)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// Puts a queued notifyRepoUpdate off to `retry_at`.
+    pub async fn reschedule_repo_notify(
+        &self,
+        repo: &str,
+        space: &str,
+        attempts: i64,
+        retry_at: i64,
+    ) -> CoreResult<()> {
+        on_pool!(
+            self,
+            "UPDATE space_repo_notify_retry SET attempts = $3, retry_at = $4 WHERE repo = $1 AND space = $2",
+            |q, ex| sqlx::query(q)
+                .bind(repo)
+                .bind(space)
+                .bind(attempts)
+                .bind(retry_at)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// Queues a notice to a syncer for retry. A deletion notice replaces a
+    /// pending one; an expiry notice never does.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn queue_syncer_notice(
+        &self,
+        space: &str,
+        endpoint: &str,
+        token: &str,
+        notice_json: &str,
+        retry_at: i64,
+        expires_at: i64,
+        replace: bool,
+    ) -> CoreResult<()> {
+        on_pool!(
+            self,
+            "INSERT INTO space_syncer_notify_retry (space, endpoint, token, notice_json, attempts, retry_at, expires_at) \
+             VALUES ($1, $2, $3, $4, 1, $5, $6) ON CONFLICT (space, endpoint, token) DO UPDATE SET \
+             notice_json = excluded.notice_json, attempts = 1, retry_at = excluded.retry_at, \
+             expires_at = excluded.expires_at WHERE $7",
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .bind(endpoint)
+                .bind(token)
+                .bind(notice_json)
+                .bind(retry_at)
+                .bind(expires_at)
+                .bind(replace)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// Syncer notices due for a retry: (space, endpoint, token, notice, attempts, expires at).
+    pub async fn due_syncer_notices(
+        &self,
+        now: i64,
+        limit: i64,
+    ) -> CoreResult<Vec<SyncerNoticeRow>> {
+        on_pool!(
+            self,
+            "SELECT space, endpoint, token, notice_json, attempts, expires_at FROM space_syncer_notify_retry \
+             WHERE retry_at <= $1 ORDER BY retry_at LIMIT $2",
+            |q, ex| sqlx::query_as(q)
+                .bind(now)
+                .bind(limit)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Done with a queued syncer notice, or puts it off to `retry_at`
+    /// (with `attempts`) when given.
+    pub async fn settle_syncer_notice(
+        &self,
+        space: &str,
+        endpoint: &str,
+        token: &str,
+        retry: Option<(i64, i64)>,
+    ) -> CoreResult<()> {
+        match retry {
+            None => on_pool!(
+                self,
+                "DELETE FROM space_syncer_notify_retry WHERE space = $1 AND endpoint = $2 AND token = $3",
+                |q, ex| sqlx::query(q)
+                    .bind(space)
+                    .bind(endpoint)
+                    .bind(token)
+                    .execute(ex)
+                    .await
+                    .map(|_| ())
+                    .map_err(db_err)
+            ),
+            Some((attempts, at)) => on_pool!(
+                self,
+                "UPDATE space_syncer_notify_retry SET attempts = $4, retry_at = $5 \
+                 WHERE space = $1 AND endpoint = $2 AND token = $3",
+                |q, ex| sqlx::query(q)
+                    .bind(space)
+                    .bind(endpoint)
+                    .bind(token)
+                    .bind(attempts)
+                    .bind(at)
+                    .execute(ex)
+                    .await
+                    .map(|_| ())
+                    .map_err(db_err)
+            ),
+        }
+    }
+
+    /// A memberspace member's access: (read, write).
+    pub async fn space_member(&self, space: &str, did: &str) -> CoreResult<Option<(bool, bool)>> {
+        on_pool!(
+            self,
+            "SELECT read, write FROM space_member WHERE space = $1 AND did = $2",
+            |q, ex| sqlx::query_as(q)
+                .bind(space)
+                .bind(did)
+                .fetch_optional(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// A page of a space's members in DID order, after `after`.
+    pub async fn list_space_members(
+        &self,
+        space: &str,
+        after: &str,
+        limit: i64,
+    ) -> CoreResult<Vec<(String, bool, bool)>> {
+        on_pool!(
+            self,
+            "SELECT did, read, write FROM space_member WHERE space = $1 AND did > $2 \
+             ORDER BY did LIMIT $3",
+            |q, ex| sqlx::query_as(q)
+                .bind(space)
+                .bind(after)
+                .bind(limit)
+                .fetch_all(ex)
                 .await
                 .map_err(db_err)
         )

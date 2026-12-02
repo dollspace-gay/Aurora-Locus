@@ -450,6 +450,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(kem_keys::routes())
         .merge(spaces::write::routes())
         .merge(spaces::read::routes())
+        .merge(spaces::host::routes())
+        .merge(spaces::notify::routes())
+        .merge(spaces::authorize::routes())
+        .merge(spaces::migrate::routes())
         // Every other XRPC method goes to another service.
         .route("/xrpc/{nsid}", axum::routing::any(pipethrough::proxy))
         // A grouped operator method's role, before its body is parsed.

@@ -52,6 +52,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#atproto_kem` key. `getDelegationToken` and `notifyCredentialsRevoked`.
   A blob only space records use is never served by the public
   `com.atproto.sync.getBlob`.
+- Hosting spaces: an account here can be a space's authority.
+  `createSpace`, `updateSpace`, `deleteSpace` and `getSpace`, with the
+  personal, member and managed space policies; `memberspace.putMembers`,
+  `removeMembers` and `listMembers`. A policy (and member list) that asks
+  for it is published in the authority's own repo in the space. A deleted
+  space keeps a tombstone (`SpaceDeleted`) until it's created again.
+  Writers' PDSes tell the host about each write (`notifyRepoUpdate`, in
+  process for an account here, retried for 24 hours otherwise); the host
+  checks the writer against the policy (a managed space's app is asked,
+  failing closed with `UpstreamFailure`), keeps the writer set
+  (`listWriters`, `removeWriter`), and tells registered syncers
+  (`notifySpaceUpdate`; expiry and deletion notices retried for 72 hours,
+  by the new `space-notices` job). `authorizeSpaceSync` issues 10-minute
+  space credentials on a user's delegation token and an app's client
+  attestation, as the policy allows.
+- Moving space data: `importRepo` (a space repo from its STAR archive),
+  `exportSpaceMeta` and `importSpaceMeta` (a space's configuration and
+  writer set).
 
 ### Security
 

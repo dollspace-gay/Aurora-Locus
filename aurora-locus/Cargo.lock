@@ -3005,6 +3005,7 @@ dependencies = [
 name = "locus-umbrae"
 version = "0.2.0"
 dependencies = [
+ "base64 0.22.1",
  "k256 0.13.4",
  "locus-repo",
  "p256 0.13.2",
