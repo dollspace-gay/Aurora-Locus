@@ -116,7 +116,9 @@ async fn deliver_repo_update(
 ) -> Delivery {
     let authority = space.authority();
     match s.store.account_by_did(authority).await {
-        Ok(Some(a)) if a.status != Status::Deleted => {
+        // Hosted here (a deactivated account may have moved away: its
+        // spaces are wherever its DID document now says).
+        Ok(Some(a)) if a.status != Status::Deleted && a.status != Status::Deactivated => {
             return match repo_updated(s, space, writer, rev, data).await {
                 Ok(()) => Delivery::Done,
                 Err(e) if e.status == StatusCode::BAD_GATEWAY || e.status.is_server_error() => {

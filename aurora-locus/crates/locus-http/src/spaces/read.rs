@@ -73,7 +73,19 @@ pub(crate) fn repo_not_found(repo: &str) -> XrpcError {
 /// The `#atproto` key of a credential's issuer (a space authority): held
 /// here for a local account, else from its DID document.
 pub(crate) async fn issuer_key(s: &AppState, iss: &str, refresh: bool) -> Option<String> {
-    if let Ok(k) = s.signing_key(iss).await {
+    // The key held here only for an account still hosted here: one that
+    // moved away (deactivated) signs with whatever its document now names.
+    let here = s
+        .store
+        .account_by_did(iss)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|a| {
+            a.status != locus_store::accounts::Status::Deleted
+                && a.status != locus_store::accounts::Status::Deactivated
+        });
+    if here && let Ok(k) = s.signing_key(iss).await {
         return Some(k.did());
     }
     let doc = s
