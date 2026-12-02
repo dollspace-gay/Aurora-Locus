@@ -248,7 +248,25 @@ async fn space_writes_are_refused_when_they_must_be() {
     // Strict space refs: the old at:// form is refused.
     let legacy = format!("at://{did}/space/com.example.room/main");
     let (st, v) = post(json!({"space": legacy, "repo": did, "collection": "com.example.note", "record": note("x")})).await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("InvalidRequest")),
+        "{v}"
+    );
+    // A native record may name at:space URIs where its lexicon says at-uri.
+    let parent = format!("{space}/{did}/app.bsky.feed.post/3jzfcijpj2z2a");
+    let strong = json!({"uri": parent, "cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm"});
+    let (st, v) = post(
+        json!({"space": space, "repo": did, "collection": "app.bsky.feed.post", "record": {
+        "$type": "app.bsky.feed.post", "text": "a reply", "createdAt": "2026-12-02T00:00:00.000Z",
+        "reply": {"root": strong, "parent": strong}}}),
+    )
+    .await;
+    assert_eq!(
+        (st, v["validationStatus"].as_str()),
+        (StatusCode::OK, Some("valid")),
+        "{v}"
+    );
     // Validation as the reference: a known lexicon is validated.
     let (st, v) = post(
         json!({"space": space, "repo": did, "collection": "app.bsky.feed.post",
@@ -939,6 +957,14 @@ async fn an_authority_runs_a_memberspace() {
         repos.contains(&member.as_str()) && repos.contains(&owner.as_str()),
         "{v}"
     );
+    assert!(
+        v["repos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["$type"] == "com.atproto.space.defs#repoWrite"),
+        "the shared defs, as the reference: {v}"
+    );
 
     // Losing write takes the member out of the set.
     let (st, _) = h
@@ -1292,6 +1318,20 @@ async fn a_space_moves_by_its_archives() {
             .unwrap()
             .is_some()
     );
+    // And the repo is whole: its archive hashes to its commit.
+    let (st, _, again) = h
+        .raw(
+            "GET",
+            &format!("/xrpc/com.atproto.space.getRepo?{base}"),
+            Some(&owner_jwt),
+            Vec::new(),
+            &[],
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, archived) = locus_umbrae::umbrae_core::repo_archive::read_repo_archive(&again)
+        .expect("a consistent archive after the import");
+    assert_eq!(archived.len(), 3, "two notes and the policy record");
 
     // Another account's archive isn't this account's to import.
     let (_, other_jwt) = account(&h, "moveother").await;

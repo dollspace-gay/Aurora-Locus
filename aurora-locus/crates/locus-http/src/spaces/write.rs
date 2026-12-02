@@ -123,6 +123,58 @@ fn check_collection(collection: &str) -> XrpcResult<()> {
     Ok(())
 }
 
+/// The value with each at:space URI replaced by the at:// URI of the same
+/// shape (the authority, or the author, collection and record key), for
+/// validating against lexicons whose fields say `at-uri`; and whether it had
+/// any.
+fn space_uri_stand_ins(v: &Value) -> (Value, bool) {
+    use locus_umbrae::umbrae_core::{SpaceRecordUri, SpaceRef};
+    match v {
+        Value::String(s) if s.starts_with("at:space/") => {
+            if let Ok(u) = SpaceRecordUri::parse(s) {
+                (
+                    Value::String(format!(
+                        "at://{}/{}/{}",
+                        u.author(),
+                        u.collection(),
+                        u.rkey()
+                    )),
+                    true,
+                )
+            } else if let Ok(r) = SpaceRef::parse(s) {
+                (Value::String(format!("at://{}", r.authority())), true)
+            } else {
+                (v.clone(), false)
+            }
+        }
+        Value::Array(a) => {
+            let mut any = false;
+            let out = a
+                .iter()
+                .map(|x| {
+                    let (y, has) = space_uri_stand_ins(x);
+                    any |= has;
+                    y
+                })
+                .collect();
+            (Value::Array(out), any)
+        }
+        Value::Object(m) => {
+            let mut any = false;
+            let out = m
+                .iter()
+                .map(|(k, x)| {
+                    let (y, has) = space_uri_stand_ins(x);
+                    any |= has;
+                    (k.clone(), y)
+                })
+                .collect();
+            (Value::Object(out), any)
+        }
+        _ => (v.clone(), false),
+    }
+}
+
 fn prepare(
     s: &AppState,
     w: &SpaceWrite,
@@ -144,11 +196,35 @@ fn prepare(
     records::check_rkey(&rkey).map_err(invalid_record)?;
     let record = match value {
         Some(v) => {
-            let lex = records::parse_json(v).map_err(invalid_record)?;
-            Some(
-                records::prepare_record(w.collection(), &rkey, lex, validate, limit)
-                    .map_err(invalid_record)?,
-            )
+            let (stand_in, has_space_uris) = space_uri_stand_ins(v);
+            if has_space_uris && validate != Some(false) {
+                // Validated with each at:space URI in an at-uri's place
+                // (as the reference accepts them inside a space); stored as given.
+                let checked = records::prepare_record(
+                    w.collection(),
+                    &rkey,
+                    records::parse_json(&stand_in).map_err(invalid_record)?,
+                    validate,
+                    limit,
+                )
+                .map_err(invalid_record)?;
+                let mut stored = records::prepare_record(
+                    w.collection(),
+                    &rkey,
+                    records::parse_json(v).map_err(invalid_record)?,
+                    Some(false),
+                    limit,
+                )
+                .map_err(invalid_record)?;
+                stored.status = checked.status;
+                Some(stored)
+            } else {
+                let lex = records::parse_json(v).map_err(invalid_record)?;
+                Some(
+                    records::prepare_record(w.collection(), &rkey, lex, validate, limit)
+                        .map_err(invalid_record)?,
+                )
+            }
         }
         None => None,
     };

@@ -354,7 +354,7 @@ impl Bootstrap {
     /// or a loopback IP). On a public hostname it's ignored with a warning,
     /// because it turns off checks users rely on.
     pub fn dev_mode_honored(&self) -> bool {
-        self.dev_mode && self.hostname.as_deref().is_none_or(is_local_hostname)
+        self.dev_mode && self.hostname.as_deref().is_none_or(is_dev_hostname)
     }
 
     /// Whether the user-influenced HTTP client drops its SSRF rules. Same rule
@@ -382,6 +382,18 @@ fn parse_bool(name: &str, value: &str) -> CoreResult<bool> {
 }
 
 /// `localhost`, a `*.localhost` name, or a loopback IP literal.
+/// Whether dev mode may apply on `host`: a local hostname, or one under
+/// `.test`, which is reserved for testing (RFC 6761) and is never a public
+/// name.
+#[must_use]
+pub fn is_dev_hostname(host: &str) -> bool {
+    is_local_hostname(host)
+        || host
+            .trim_end_matches('.')
+            .to_ascii_lowercase()
+            .ends_with(".test")
+}
+
 pub fn is_local_hostname(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     if host == "localhost" || host.ends_with(".localhost") {
@@ -528,6 +540,10 @@ mod tests {
         assert!(is_local_hostname("pds.localhost"));
         assert!(is_local_hostname("127.0.0.1"));
         assert!(is_local_hostname("[::1]"));
+        assert!(!is_local_hostname("pds.interop.test"));
+        assert!(is_dev_hostname("pds.interop.test"));
+        assert!(is_dev_hostname("localhost"));
+        assert!(!is_dev_hostname("test.example.com"));
         assert!(!is_local_hostname("example.com"));
         assert!(!is_local_hostname("10.0.0.1"));
     }

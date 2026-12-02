@@ -116,13 +116,11 @@ async fn verify_attestation(s: &AppState, jwt: &str, space: &SpaceRef) -> XrpcRe
     if url::Url::parse(&client_id).is_err() {
         return Err(bad("client_id must be a URL"));
     }
-    let client = crate::oauth::get_client(s, &client_id)
+    let jwks = crate::oauth::attestation_client_keys(s, &client_id)
         .await
-        .map_err(|e| bad(&e.description))?;
-    let keys = client
-        .jwks
-        .as_ref()
-        .and_then(|j| j.get("keys"))
+        .map_err(|e| bad(&format!("couldn't get the client's keys: {e}")))?;
+    let keys = jwks
+        .get("keys")
         .and_then(Value::as_array)
         .cloned()
         .ok_or_else(|| bad("the client publishes no keys"))?;

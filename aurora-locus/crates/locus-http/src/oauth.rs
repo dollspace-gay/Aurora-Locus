@@ -208,6 +208,24 @@ async fn fetch_json(s: &AppState, url: &str) -> Result<Value, String> {
     Ok(v)
 }
 
+/// The JWKS of the client a space client attestation names: its metadata
+/// (fetched from the client_id) and the keys inline or at `jwks_uri`. As
+/// the reference's attestation verifier, this applies none of the OAuth
+/// client-id rules: the attestation's own signature is what's checked.
+pub(crate) async fn attestation_client_keys(
+    s: &AppState,
+    client_id: &str,
+) -> Result<Value, String> {
+    let metadata = fetch_json(s, client_id).await?;
+    if let Some(jwks) = metadata.get("jwks").filter(|j| j.is_object()) {
+        return Ok(jwks.clone());
+    }
+    match metadata.get("jwks_uri").and_then(Value::as_str) {
+        Some(uri) => fetch_json(s, uri).await,
+        None => Err("the client publishes no keys".into()),
+    }
+}
+
 /// A client by id, as the reference's `ClientManager.getClient`.
 pub async fn get_client(s: &AppState, client_id: &str) -> Result<Client, OAuthError> {
     let unable = |e: &str| {

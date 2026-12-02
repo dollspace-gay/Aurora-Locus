@@ -1075,7 +1075,7 @@ async fn serve_blob(
     // A blob only space records use is served only by space.getBlob, to
     // whoever may read the space; never here, to anyone.
     if s.store.blob_space_only(did, cid).await? {
-        return Err(not_found());
+        return Err(XrpcError::named("BlobNotFound", "Blob not found"));
     }
     let snap = s.snapshot();
     let public_max_age = snap.int("blobs.public_cache_max_age_s");

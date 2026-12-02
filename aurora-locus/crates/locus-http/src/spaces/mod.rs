@@ -28,8 +28,7 @@ pub const MAX_RECORD_BYTES: usize = 1024 * 1024;
 
 /// A `space` parameter, strictly (`at:space/{did}/{type}/{skey}`).
 pub(crate) fn parse_space(space: &str) -> Result<SpaceRef, XrpcError> {
-    SpaceRef::parse(space)
-        .map_err(|e| XrpcError::named("InvalidSpaceUri", format!("Invalid space: {e}")))
+    SpaceRef::parse(space).map_err(|e| XrpcError::invalid_request(format!("Invalid space: {e}")))
 }
 
 /// What a `space:` grant is checked against.

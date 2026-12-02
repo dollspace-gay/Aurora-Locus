@@ -146,8 +146,11 @@ pub async fn import_repo(State(s): St, headers: HeaderMap, body: Bytes) -> XrpcR
         .await?;
     }
     // What's held here and not in the archive goes.
-    for ((collection, rkey), _) in existing {
+    for ((collection, rkey), cid) in existing {
+        // The authority's published configuration stays (and counts in the
+        // set hash); publishing again below brings it in line.
         if PUBLISHED_COLLECTIONS.contains(&collection.as_str()) && space.authority() == did {
+            set.add_record(&collection, &rkey, &cid);
             continue;
         }
         dropped.extend(

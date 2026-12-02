@@ -706,9 +706,9 @@ pub async fn list_writers(
         .iter()
         .map(|(did, space_rev, repo_rev, data, removed)| {
             if *removed {
-                json!({"$type": "com.atproto.space.listWriters#repoRemoved", "repo": did, "spaceRev": space_rev})
+                json!({"$type": "com.atproto.space.defs#repoRemoved", "repo": did, "spaceRev": space_rev})
             } else {
-                json!({"$type": "com.atproto.space.listWriters#repoWrite", "repo": did,
+                json!({"$type": "com.atproto.space.defs#repoWrite", "repo": did,
                     "repoRev": repo_rev, "data": bytes_json(data), "spaceRev": space_rev})
             }
         })
