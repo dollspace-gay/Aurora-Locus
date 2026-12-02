@@ -1506,3 +1506,131 @@ async fn locus_as_an_app_has_a_client_identity() {
         (StatusCode::BAD_REQUEST, Some("InvalidClientAttestation"))
     );
 }
+
+/// The app answers checkAccess for its communities' spaces: the
+/// authority writes without asking, the community's labeler may write,
+/// nobody else; only the app's own client reads, and only while the
+/// authority is a writer.
+#[tokio::test]
+async fn the_app_decides_who_writes_and_reads_community_spaces() {
+    use locus_umbrae::umbrae_lexicons::{CommunityRef, community_skey};
+    let h = harness(false).await;
+    h.state
+        .settings
+        .set("umbrae.app", json!(true), "test")
+        .await
+        .unwrap();
+    let app = crate::spaces::app::service_ref(&h.state);
+    let skey = community_skey(&CommunityRef::new(&app, "club").unwrap());
+    let (writer, writer_jwt) = account(&h, "clubwriter").await;
+    let (labeler, labeler_jwt) = account(&h, "clublabeler").await;
+    let (outsider, outsider_jwt) = account(&h, "clubout").await;
+    h.state
+        .store
+        .put_community(&locus_store::spaces::Community {
+            key: "club".into(),
+            skey: skey.clone(),
+            name: "The Club".into(),
+            description: String::new(),
+            join_mode: "closed".into(),
+            listed: false,
+            labeler: Some(labeler.clone()),
+            created_at: 1,
+        })
+        .await
+        .unwrap();
+    h.state
+        .store
+        .put_community_member("club", &writer, "writer", false)
+        .await
+        .unwrap();
+
+    // The writer's own community space, managed by this app.
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createSpace",
+            Some(&writer_jwt),
+            json!({"spaceType": "tools.umbrae.space", "skey": skey, "policy": {
+                "$type": "com.atproto.managedspace.policy", "managingApp": app, "publishPolicy": true}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let space = v["space"].as_str().unwrap().to_owned();
+    let write = |jwt: &str, did: &str, collection: &str| {
+        let body = json!({"space": space, "repo": did, "collection": collection, "record": {"$type": collection, "val": "x", "uri": "at://x", "cts": "2026-12-02T00:00:00.000Z"}});
+        let (h, jwt) = (&h, jwt.to_owned());
+        async move {
+            h.post("com.atproto.space.createRecord", Some(&jwt), body)
+                .await
+        }
+    };
+    write(&writer_jwt, &writer, "com.example.note").await;
+    write(&labeler_jwt, &labeler, "com.atproto.label.record").await;
+    write(&outsider_jwt, &outsider, "com.example.note").await;
+    let set = writers(&h, &space).await;
+    assert!(set.contains(&(writer.clone(), false)), "{set:?}");
+    assert!(
+        set.contains(&(labeler.clone(), false)),
+        "the community's labeler writes: {set:?}"
+    );
+    assert!(!set.iter().any(|(d, _)| *d == outsider), "{set:?}");
+
+    // Only the app's own client reads it, with no account.
+    let (_, metadata) = h
+        .call("GET", "/umbrae/client-metadata.json", None, None)
+        .await;
+    let (_, jwks) = h.call("GET", "/umbrae/jwks.json", None, None).await;
+    let client_id = crate::spaces::app::client_id(&h.state);
+    h.state.oauth_clients.seed(&client_id, metadata.clone());
+    h.state
+        .oauth_clients
+        .seed(metadata["jwks_uri"].as_str().unwrap(), jwks);
+    let key = locus_umbrae::CredentialKey::generate();
+    let authorize = |attest: bool| {
+        let (h, space, ck, writer) = (&h, space.clone(), key.did_key(), writer.clone());
+        async move {
+            let mut body = json!({"space": space, "credentialKey": ck});
+            if attest {
+                body["clientAttestation"] = json!(
+                    crate::spaces::app::attestation(&h.state, &writer)
+                        .await
+                        .unwrap()
+                );
+            }
+            h.post("com.atproto.space.authorizeSpaceSync", None, body)
+                .await
+        }
+    };
+    let (st, v) = authorize(true).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, v) = authorize(false).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("SpaceNotFound"))
+    );
+    // A writer demoted to reader: nothing more for anyone.
+    h.state
+        .store
+        .put_community_member("club", &writer, "reader", false)
+        .await
+        .unwrap();
+    let (st, v) = authorize(true).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("SpaceNotFound"))
+    );
+
+    // The method itself needs service auth.
+    let (st, _) = h
+        .call(
+            "GET",
+            &format!(
+                "/xrpc/com.atproto.managedspace.checkAccess?space={}",
+                q(&space)
+            ),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+}

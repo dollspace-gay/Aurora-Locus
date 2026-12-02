@@ -209,6 +209,10 @@ pub(crate) async fn check_access(
             "Managing app did not answer",
         )
     };
+    // This PDS's own app answers in process, by the same rules.
+    if super::app::enabled(s) && app == super::app::service_ref(s) {
+        return super::app::check_access_answer(s, space, repo, client_id).await;
+    }
     let (did, service) = app.split_once('#').ok_or_else(fail)?;
     let doc = s
         .resolve_did_doc(did, false)

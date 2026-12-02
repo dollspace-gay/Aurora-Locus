@@ -1533,3 +1533,180 @@ impl Store {
         )
     }
 }
+
+// ---------------------------------------------------------------- the Umbrae app
+
+/// A community this PDS manages as an Umbrae app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Community {
+    pub key: String,
+    /// The key of every member's community space.
+    pub skey: String,
+    pub name: String,
+    pub description: String,
+    /// `open`, `request`, `invite` or `closed`.
+    pub join_mode: String,
+    pub listed: bool,
+    pub labeler: Option<String>,
+    pub created_at: i64,
+}
+
+type CommunityRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    bool,
+    Option<String>,
+    i64,
+);
+
+impl From<CommunityRow> for Community {
+    fn from(
+        (key, skey, name, description, join_mode, listed, labeler, created_at): CommunityRow,
+    ) -> Self {
+        Self {
+            key,
+            skey,
+            name,
+            description,
+            join_mode,
+            listed,
+            labeler,
+            created_at,
+        }
+    }
+}
+
+const COMMUNITY_COLS: &str = "key, skey, name, description, join_mode, listed, labeler, created_at";
+
+/// A community member: (role, moderator).
+pub type CommunityRole = (String, bool);
+
+impl Store {
+    /// Creates a community, or changes its details.
+    pub async fn put_community(&self, c: &Community) -> CoreResult<()> {
+        on_pool!(
+            self,
+            format!(
+                "INSERT INTO umbrae_community ({COMMUNITY_COLS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+                 ON CONFLICT (key) DO UPDATE SET name = excluded.name, description = excluded.description, \
+                 join_mode = excluded.join_mode, listed = excluded.listed, labeler = excluded.labeler"
+            ),
+            |q, ex| sqlx::query(q)
+                .bind(&c.key)
+                .bind(&c.skey)
+                .bind(&c.name)
+                .bind(&c.description)
+                .bind(&c.join_mode)
+                .bind(c.listed)
+                .bind(&c.labeler)
+                .bind(c.created_at)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// The community whose members' spaces have the key `skey`.
+    pub async fn community_by_skey(&self, skey: &str) -> CoreResult<Option<Community>> {
+        let row: Option<CommunityRow> = on_pool!(
+            self,
+            format!("SELECT {COMMUNITY_COLS} FROM umbrae_community WHERE skey = $1"),
+            |q, ex| sqlx::query_as(q)
+                .bind(skey)
+                .fetch_optional(ex)
+                .await
+                .map_err(db_err)
+        )?;
+        Ok(row.map(Community::from))
+    }
+
+    pub async fn community(&self, key: &str) -> CoreResult<Option<Community>> {
+        let row: Option<CommunityRow> = on_pool!(
+            self,
+            format!("SELECT {COMMUNITY_COLS} FROM umbrae_community WHERE key = $1"),
+            |q, ex| sqlx::query_as(q)
+                .bind(key)
+                .fetch_optional(ex)
+                .await
+                .map_err(db_err)
+        )?;
+        Ok(row.map(Community::from))
+    }
+
+    /// Adds a member, or changes its role.
+    pub async fn put_community_member(
+        &self,
+        key: &str,
+        did: &str,
+        role: &str,
+        moderator: bool,
+    ) -> CoreResult<()> {
+        on_pool!(
+            self,
+            format!(
+                "INSERT INTO umbrae_community_member (key, did, role, moderator, added_at) \
+                 VALUES ($1, $2, $3, $4, {PG_NOW_MS}) ON CONFLICT (key, did) DO UPDATE SET \
+                 role = excluded.role, moderator = excluded.moderator"
+            ),
+            |q, ex| sqlx::query(q)
+                .bind(key)
+                .bind(did)
+                .bind(role)
+                .bind(moderator)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// Removes a member. Returns whether it was one.
+    pub async fn remove_community_member(&self, key: &str, did: &str) -> CoreResult<bool> {
+        on_pool!(
+            self,
+            "DELETE FROM umbrae_community_member WHERE key = $1 AND did = $2",
+            |q, ex| sqlx::query(q)
+                .bind(key)
+                .bind(did)
+                .execute(ex)
+                .await
+                .map(|r| r.rows_affected() == 1)
+                .map_err(db_err)
+        )
+    }
+
+    /// A member's role, if it's one.
+    pub async fn community_member(
+        &self,
+        key: &str,
+        did: &str,
+    ) -> CoreResult<Option<CommunityRole>> {
+        on_pool!(
+            self,
+            "SELECT role, moderator FROM umbrae_community_member WHERE key = $1 AND did = $2",
+            |q, ex| sqlx::query_as(q)
+                .bind(key)
+                .bind(did)
+                .fetch_optional(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Whether this app serves the account's private space.
+    pub async fn umbrae_private_registered(&self, did: &str) -> CoreResult<bool> {
+        on_pool!(
+            self,
+            "SELECT EXISTS (SELECT 1 FROM umbrae_private_account WHERE did = $1)",
+            |q, ex| sqlx::query_scalar(q)
+                .bind(did)
+                .fetch_one(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+}

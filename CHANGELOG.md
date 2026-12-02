@@ -85,6 +85,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its service DID document names an `#umbrae_app` service, and it has an
   OAuth client identity (`/umbrae/client-metadata.json`, a JWKS) whose key
   signs its client attestations to space hosts.
+- As an Umbrae app, Locus keeps communities and their members, and
+  answers `com.atproto.managedspace.checkAccess` for its communities'
+  spaces (and in process, when it's their host too): nothing for any
+  account but the community's labeler, which may write; reads only for its
+  own attested client; and only while the space's authority is a writer.
 
 ### Security
 

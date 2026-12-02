@@ -8,11 +8,15 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use locus_umbrae::AppKey;
-use serde_json::json;
+use locus_umbrae::umbrae_core::SpaceRef;
+use locus_umbrae::umbrae_core::policy::MemberAccess;
+use locus_umbrae::umbrae_lexicons::is_community_skey;
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 use crate::error::{XrpcError, XrpcResult};
 use crate::state::AppState;
@@ -71,6 +75,103 @@ pub async fn attestation(s: &AppState, authority: &str) -> XrpcResult<String> {
     ))
 }
 
+const NOTHING: MemberAccess = MemberAccess {
+    read: false,
+    write: false,
+};
+
+/// This app's answer to a space host's `checkAccess` for a space whose
+/// policy names it:
+/// - a community space (`tools.umbrae.space` at a `c-` key) maps to one of
+///   this app's communities by its key, and its authority must be a
+///   writer there;
+/// - an account gets nothing (nobody reads or writes another's community
+///   space), except the community's labeler, with no client, which may
+///   write;
+/// - with no account, only this app's own client reads, never writes;
+/// - a labeler space (`tools.umbrae.labeler` at `self`) is read only by
+///   this app's client.
+///
+/// Anything else gets nothing.
+pub async fn check_access_answer(
+    s: &AppState,
+    space: &SpaceRef,
+    repo: Option<&str>,
+    client: Option<&str>,
+) -> XrpcResult<MemberAccess> {
+    let own_client = client == Some(client_id(s).as_str());
+    let app_read = MemberAccess {
+        read: own_client,
+        write: false,
+    };
+    match (space.space_type(), space.skey()) {
+        ("tools.umbrae.space", skey) if is_community_skey(skey) => {
+            let Some(community) = s.store.community_by_skey(skey).await? else {
+                return Ok(NOTHING);
+            };
+            let authority_writes = s
+                .store
+                .community_member(&community.key, space.authority())
+                .await?
+                .is_some_and(|(role, _)| role == "writer");
+            if !authority_writes {
+                return Ok(NOTHING);
+            }
+            Ok(match repo {
+                Some(r) if client.is_none() && community.labeler.as_deref() == Some(r) => {
+                    MemberAccess {
+                        read: false,
+                        write: true,
+                    }
+                }
+                Some(_) => NOTHING,
+                None => app_read,
+            })
+        }
+        ("tools.umbrae.labeler", "self") if repo.is_none() => Ok(app_read),
+        _ => Ok(NOTHING),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckAccessParams {
+    space: String,
+    repo: Option<String>,
+    client_id: Option<String>,
+}
+
+/// `com.atproto.managedspace.checkAccess`: a space host asks, with service
+/// auth from the space's authority addressed to this app.
+pub async fn check_access(
+    State(s): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(p): Query<CheckAccessParams>,
+) -> XrpcResult<Json<Value>> {
+    if !enabled(&s) {
+        return Err(XrpcError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "MethodNotImplemented",
+            "Method Not Implemented",
+        ));
+    }
+    let me = service_ref(&s);
+    let (iss, _) = crate::auth::service_auth_with(
+        &s,
+        &headers,
+        "com.atproto.managedspace.checkAccess",
+        &|aud| aud == me,
+    )
+    .await?;
+    let space = super::parse_space(&p.space)?;
+    let answer = if iss == space.authority() {
+        check_access_answer(&s, &space, p.repo.as_deref(), p.client_id.as_deref()).await?
+    } else {
+        NOTHING
+    };
+    Ok(Json(json!({"read": answer.read, "write": answer.write})))
+}
+
 fn not_found() -> Response {
     StatusCode::NOT_FOUND.into_response()
 }
@@ -114,4 +215,8 @@ pub fn routes() -> axum::Router<Arc<AppState>> {
     axum::Router::new()
         .route("/umbrae/client-metadata.json", get(client_metadata))
         .route("/umbrae/jwks.json", get(jwks))
+        .route(
+            "/xrpc/com.atproto.managedspace.checkAccess",
+            get(check_access),
+        )
 }
