@@ -249,28 +249,36 @@ impl Store {
         Ok(rows.into_iter().map(KemKeyRow::from).collect())
     }
 
-    /// Accounts with no KEM key yet (created before Locus had them), after
-    /// `after` (by DID). Deleted accounts are left out.
-    pub async fn accounts_without_kem_key(
+    /// Accounts, after `after` (by DID), whose KEM key is missing (created
+    /// before Locus had them) or not yet in their DID document. Those with
+    /// a recorded reason it can't be published are left out unless
+    /// `retry`. Deleted accounts are left out.
+    pub async fn kem_key_candidates(
         &self,
         after: &str,
         limit: i64,
+        retry: bool,
     ) -> CoreResult<Vec<String>> {
         let sql = "SELECT a.did FROM account a LEFT JOIN kem_key k ON k.did = a.did \
-                   WHERE k.did IS NULL AND a.status <> 'deleted' AND a.did > {1} \
+                   WHERE a.status <> 'deleted' AND a.did > {1} AND (k.did IS NULL \
+                   OR (k.published_at IS NULL AND (k.unpublishable IS NULL OR {3}))) \
                    ORDER BY a.did LIMIT {2}";
+        let fill =
+            |a: &str, b: &str, c: &str| sql.replace("{1}", a).replace("{2}", b).replace("{3}", c);
         match self {
             Store::Sqlite(p) => {
-                sqlx::query_scalar(&sql.replace("{1}", "?1").replace("{2}", "?2"))
+                sqlx::query_scalar(&fill("?1", "?2", "?3"))
                     .bind(after)
                     .bind(limit)
+                    .bind(retry)
                     .fetch_all(p)
                     .await
             }
             Store::Postgres(p) => {
-                sqlx::query_scalar(&sql.replace("{1}", "$1").replace("{2}", "$2"))
+                sqlx::query_scalar(&fill("$1", "$2", "$3"))
                     .bind(after)
                     .bind(limit)
+                    .bind(retry)
                     .fetch_all(p)
                     .await
             }

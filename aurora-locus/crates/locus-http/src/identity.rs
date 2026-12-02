@@ -836,6 +836,31 @@ pub async fn submit_plc_operation(
             "Incorrect handle in alsoKnownAs",
         ));
     }
+    // The KEM key: never another one than the key held here, and never
+    // dropped once the document has it (or once every account's should).
+    let kem_vm = locus_umbrae::kem::VERIFICATION_METHOD;
+    let held_kem = s.store.kem_key(did).await?.map(|k| k.did_key);
+    if let Some(ours) = &held_kem {
+        match fields.verification_methods.get(kem_vm) {
+            Some(theirs) if theirs != ours => {
+                return Err(XrpcError::named("IncorrectKemKey", "Incorrect KEM key"));
+            }
+            Some(_) => {}
+            None => {
+                let removes = s.snapshot().bool("identity.kem_keys_complete")
+                    || matches!(
+                        plc_state(&s, did).await,
+                        Ok((Some(current), _)) if current.verification_methods.get(kem_vm) == Some(ours)
+                    );
+                if removes {
+                    return Err(XrpcError::named(
+                        "IncorrectKemKey",
+                        "Operation would remove the KEM key",
+                    ));
+                }
+            }
+        }
+    }
     match s.plc()?.submit(did, &op).await {
         Ok(()) => {}
         Err(PlcClientError::Refused(m)) => return Err(XrpcError::invalid_request(m)),
@@ -845,6 +870,11 @@ pub async fn submit_plc_operation(
         .store
         .set_plc_key_listing(did, &s.secrets.plc_keys.listed(&fields.rotation_keys))
         .await;
+    if held_kem.is_some() && fields.verification_methods.get(kem_vm) == held_kem.as_ref() {
+        let mut tx = s.store.begin().await?;
+        tx.set_kem_key_state(did, true, None).await?;
+        tx.commit().await?;
+    }
     // An account migrating in (deactivated) emits nothing until it's
     // activated, which emits #identity itself.
     let active = s

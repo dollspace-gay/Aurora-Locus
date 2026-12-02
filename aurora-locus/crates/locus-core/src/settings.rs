@@ -285,6 +285,13 @@ pub static REGISTRY: &[Def] = &[
         description: "DNS servers (IP addresses) tried for _atproto lookups when the system resolver finds nothing.",
     },
     Def {
+        key: "identity.kem_keys_complete",
+        kind: Kind::Bool,
+        default: "false",
+        env: None,
+        description: "Every account's #atproto_kem key is in its DID document (after `aurora-locus identity publish-kem-keys`). On: a PLC operation that leaves the key out is refused, and so is activating an account whose document names another one. Off: a PLC operation may leave it out unless the document already has it.",
+    },
+    Def {
         key: "accounts.tombstone_plc_on_delete",
         kind: Kind::Bool,
         default: "false",

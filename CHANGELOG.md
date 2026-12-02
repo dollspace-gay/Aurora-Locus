@@ -20,6 +20,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `getRecommendedDidCredentials` offers for its next PLC operation. The
   private key is sealed like signing keys and is in key backups; an
   account's key is never replaced.
+- `aurora-locus identity publish-kem-keys` puts accounts' `#atproto_kem`
+  keys in their DID documents (a PLC operation signed with this PDS's
+  rotation key, or a hosted did:web's served document, then `#identity`),
+  giving accounts from before KEM keys one first. Accounts this PDS can't
+  update are reported with the reason (`rotation-key-not-held`,
+  `signing-key-not-held`, `did-web`, `tombstoned`) and left out of later
+  runs unless `--retry`; deactivated ones wait until they're active.
+- `com.atproto.server.reserveKemKey`, and an entryway's genesis operations
+  name a KEM key its shard reserved. `submitPlcOperation` refuses an
+  operation naming another KEM key than the account's, or dropping the
+  one its document has (`IncorrectKemKey`). With the new setting
+  `identity.kem_keys_complete`, every operation must keep it, and
+  activation checks the document names it.
 
 ### Security
 

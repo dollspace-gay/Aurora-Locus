@@ -700,6 +700,25 @@ pub enum IdentityCmd {
         #[arg(long)]
         file: Option<PathBuf>,
     },
+    /// Puts each account's #atproto_kem key (used by spaces) in its DID
+    /// document: a PLC operation signed with this PDS's rotation key, or
+    /// the served document of a hosted did:web, then #identity. Accounts
+    /// without a key get one. Those this PDS can't update are reported
+    /// with the reason, and left out of later runs unless --retry.
+    PublishKemKeys {
+        /// Accounts per batch.
+        #[arg(long, default_value_t = 10)]
+        batch: i64,
+        /// Pause between batches that published something, so PLC isn't
+        /// flooded.
+        #[arg(long, default_value_t = 5000)]
+        interval_ms: u64,
+        /// Try again the accounts recorded as unpublishable.
+        #[arg(long)]
+        retry: bool,
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2063,6 +2082,59 @@ pub async fn run(c: &Client, cmd: AdminCmd) -> Result<(), String> {
             Ok(())
         }
         AdminCmd::Backup(_) => Err("backup restore and post-restore run offline, from main".into()),
+        AdminCmd::Identity(IdentityCmd::PublishKemKeys {
+            batch,
+            interval_ms,
+            retry,
+            yes,
+        }) => {
+            confirm(
+                "This adds an #atproto_kem key to the DID document of every account \
+                 that lacks one, with a PLC operation for each did:plc",
+                yes,
+            )?;
+            let mut after = String::new();
+            let mut tally: std::collections::BTreeMap<String, u64> = Default::default();
+            loop {
+                let v = c
+                    .call(
+                        &lx("admin.identity.publishKemKeys"),
+                        &[],
+                        Some(json!({"after": after, "limit": batch, "retry": retry})),
+                    )
+                    .await?;
+                let results = v["results"].as_array().cloned().unwrap_or_default();
+                let mut published = false;
+                for r in &results {
+                    let outcome = r["outcome"].as_str().unwrap_or("?");
+                    published |= outcome == "published";
+                    *tally.entry(outcome.to_owned()).or_default() += 1;
+                    match r["reason"].as_str() {
+                        Some(why) => {
+                            println!("{} {outcome}: {why}", r["did"].as_str().unwrap_or(""))
+                        }
+                        None => println!("{} {outcome}", r["did"].as_str().unwrap_or("")),
+                    }
+                }
+                match v["cursor"].as_str() {
+                    Some(next) => after = next.to_owned(),
+                    None => break,
+                }
+                if published {
+                    tokio::time::sleep(std::time::Duration::from_millis(interval_ms)).await;
+                }
+            }
+            let summary: Vec<String> = tally.iter().map(|(k, n)| format!("{n} {k}")).collect();
+            println!(
+                "Done: {}.",
+                if summary.is_empty() {
+                    "nothing to do".to_owned()
+                } else {
+                    summary.join(", ")
+                }
+            );
+            Ok(())
+        }
         AdminCmd::Identity(IdentityCmd::Publish { dids, file }) => {
             let dids = dids_from(dids, file.as_deref(), false)?;
             let v = c
