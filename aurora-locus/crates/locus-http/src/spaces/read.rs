@@ -98,6 +98,18 @@ pub(crate) async fn issuer_key(s: &AppState, iss: &str, refresh: bool) -> Option
     proto_blue_common::get_signing_did_key(&doc)
 }
 
+/// The key still held here for an account that moved away (deactivated
+/// here): a credential this host issued before the move verifies by it,
+/// so the request is refused as RepoDeactivated rather than as a bad
+/// signature.
+async fn moved_away_key(s: &AppState, iss: &str) -> Option<String> {
+    let account = s.store.account_by_did(iss).await.ok().flatten()?;
+    if account.status != locus_store::accounts::Status::Deactivated {
+        return None;
+    }
+    s.signing_key(iss).await.ok().map(|k| k.did())
+}
+
 /// A space credential presented with a request, verified.
 pub(crate) struct Credential {
     /// The space it's for (its `sub`).
@@ -128,7 +140,7 @@ pub(crate) async fn verify_credential(
     };
     let iss = parsed.claims.iss.clone();
     let first = issuer_key(s, &iss, false).await;
-    if !verifies(&first) {
+    if !verifies(&first) && !verifies(&moved_away_key(s, &iss).await) {
         let fresh = issuer_key(s, &iss, true).await;
         if fresh == first || !verifies(&fresh) {
             return Err(token_error(&TokenError::BadJwtSignature));
