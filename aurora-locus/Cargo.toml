@@ -44,8 +44,8 @@ locus-umbrae = { path = "crates/locus-umbrae" }
 # a patch release can change wire behaviour. They bring
 # their own DRISL, CID and the 0.13 curve crates; locus-umbrae bridges
 # them to proto-blue at strings and bytes.
-umbrae-core = "=0.10.16"
-umbrae-lexicons = "=0.10.16"
+umbrae-core = "=0.10.17"
+umbrae-lexicons = "=0.10.17"
 
 # proto-blue. Pinned through [patch.crates-io] below, so every crate that
 # depends on proto-blue (kryphocron-lexicons included) shares one copy.
