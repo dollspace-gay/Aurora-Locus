@@ -491,6 +491,34 @@ fn describe(scope: &str, sets: &[(locus_auth::scopes::IncludeScope, Value)]) -> 
             _ => (scope.to_owned(), String::new()),
         };
     }
+    if let Some(p) = SpacePermission::parse(scope) {
+        let kind = match &p.space_type {
+            Pattern::Any => "any kind of space".to_owned(),
+            Pattern::Is(t) => t.clone(),
+        };
+        let whose = match &p.authority {
+            locus_umbrae::umbrae_core::scope::Authority::SelfUser => "your own spaces".to_owned(),
+            locus_umbrae::umbrae_core::scope::Authority::Any => {
+                "anyone's spaces you're in".to_owned()
+            }
+            locus_umbrae::umbrae_core::scope::Authority::Did(d) => format!("spaces of {d}"),
+        };
+        let mut allowed: Vec<&str> = p.action.iter().map(|a| a.as_str()).collect();
+        for m in p.manage.iter().flatten() {
+            allowed.push(match m {
+                ManageOp::Create => "create spaces",
+                ManageOp::Update => "change spaces",
+                ManageOp::Delete => "delete spaces",
+            });
+        }
+        let mut detail = format!("Allowed: {}", allowed.join(", "));
+        if p.is_wildcard_authority_and_type() {
+            detail.push_str(
+                ". Careful: this covers every kind of space, of every account you're in.",
+            );
+        }
+        return (format!("Private data: {kind}, in {whose}"), detail);
+    }
     if let Some(i) = IdentityPermission::parse(scope) {
         return if i.attr == "handle" {
             s("Change your handle", "")

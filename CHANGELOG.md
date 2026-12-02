@@ -70,6 +70,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moving space data: `importRepo` (a space repo from its STAR archive),
   `exportSpaceMeta` and `importSpaceMeta` (a space's configuration and
   writer set).
+- An admin takes down a space record with `updateSubjectStatus` on its
+  `at:space/` URI: it's hidden from every read, its author's included,
+  and the repo's `getRepo` answers `RecordsTakendown` until it's
+  restored. The consent page describes `space:` grants, with a warning on
+  one that covers every kind of space of every account.
 
 ### Security
 

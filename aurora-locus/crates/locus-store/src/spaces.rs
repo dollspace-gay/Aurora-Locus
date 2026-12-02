@@ -1341,6 +1341,48 @@ impl Store {
         )
     }
 
+    /// Takes a space record down (`reference` set) or restores it (None).
+    /// Returns whether the record exists.
+    pub async fn set_space_record_takedown(
+        &self,
+        repo: &str,
+        space: &str,
+        collection: &str,
+        rkey: &str,
+        reference: Option<&str>,
+    ) -> CoreResult<bool> {
+        on_pool!(
+            self,
+            "UPDATE space_record SET takedown_ref = $5 \
+             WHERE repo = $1 AND space = $2 AND collection = $3 AND rkey = $4",
+            |q, ex| sqlx::query(q)
+                .bind(repo)
+                .bind(space)
+                .bind(collection)
+                .bind(rkey)
+                .bind(reference)
+                .execute(ex)
+                .await
+                .map(|r| r.rows_affected() == 1)
+                .map_err(db_err)
+        )
+    }
+
+    /// Whether any record of the space repo is taken down.
+    pub async fn space_repo_has_takedowns(&self, repo: &str, space: &str) -> CoreResult<bool> {
+        on_pool!(
+            self,
+            "SELECT EXISTS (SELECT 1 FROM space_record WHERE repo = $1 AND space = $2 \
+             AND takedown_ref IS NOT NULL)",
+            |q, ex| sqlx::query_scalar(q)
+                .bind(repo)
+                .bind(space)
+                .fetch_one(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
     /// Whether the space's authority revoked this credential.
     pub async fn space_credential_revoked(&self, space: &str, jti: &str) -> CoreResult<bool> {
         on_pool!(

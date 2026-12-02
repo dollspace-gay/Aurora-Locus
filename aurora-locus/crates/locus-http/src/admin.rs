@@ -385,6 +385,31 @@ pub async fn update_subject_status(
                     .ok_or_else(|| not_found("Account not found"))?;
                 set_account_takedown(&s, did, r.as_deref()).await?;
             }
+            "com.atproto.repo.strongRef"
+                if input.subject["uri"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("at:space/")) =>
+            {
+                // A record in a space: hidden from every read, the
+                // author's included, until restored.
+                let uri = locus_umbrae::umbrae_core::SpaceRecordUri::parse(
+                    input.subject["uri"].as_str().unwrap_or_default(),
+                )
+                .map_err(|_| XrpcError::invalid_request("Invalid subject"))?;
+                let found = s
+                    .store
+                    .set_space_record_takedown(
+                        uri.author(),
+                        &uri.space().to_string(),
+                        uri.collection(),
+                        uri.rkey(),
+                        r.as_deref(),
+                    )
+                    .await?;
+                if !found {
+                    return Err(not_found("Record not found"));
+                }
+            }
             "com.atproto.repo.strongRef" => {
                 let uri = input.subject["uri"].as_str().unwrap_or_default();
                 let (did, collection, rkey) = locus_kryphocron::rules::split_uri(uri)

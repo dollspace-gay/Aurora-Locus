@@ -1310,3 +1310,80 @@ async fn a_space_moves_by_its_archives() {
         (StatusCode::BAD_REQUEST, Some("RepoMismatch"))
     );
 }
+
+#[tokio::test]
+async fn an_admin_takes_down_a_space_record() {
+    let h = harness(false).await;
+    let (did, access, space) = owner_with_space(&h, "takey").await;
+    let (_, v) = h
+        .post(
+            "com.atproto.space.createRecord",
+            Some(&access),
+            json!({"space": space, "repo": did, "collection": "com.example.note", "rkey": "3jzfcijpj2z2a", "record": note("bad")}),
+        )
+        .await;
+    let uri = v["uri"].as_str().unwrap().to_owned();
+    let takedown = |applied: bool| {
+        json!({"subject": {"$type": "com.atproto.repo.strongRef", "uri": uri, "cid": v["cid"]},
+        "takedown": {"applied": applied, "ref": "case-9"}})
+    };
+    let update = "/xrpc/com.atproto.admin.updateSubjectStatus";
+    let (st, r) = h
+        .admin_call("POST", update, &h.basic_admin(), Some(takedown(true)))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let get = format!(
+        "/xrpc/com.atproto.space.getRecord?space={}&repo={}&collection=com.example.note&rkey=3jzfcijpj2z2a",
+        q(&space),
+        q(&did)
+    );
+    // Hidden from everyone, its author too; the whole repo isn't handed out.
+    let (st, r) = h.call("GET", &get, Some(&access), None).await;
+    assert_eq!(
+        (st, r["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("RecordNotFound"))
+    );
+    let (st, r) = h
+        .call(
+            "GET",
+            &format!(
+                "/xrpc/com.atproto.space.getRepo?space={}&repo={}",
+                q(&space),
+                q(&did)
+            ),
+            Some(&access),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (st, r["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("RecordsTakendown"))
+    );
+    // Restored.
+    let (st, _) = h
+        .admin_call("POST", update, &h.basic_admin(), Some(takedown(false)))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = h.call("GET", &get, Some(&access), None).await;
+    assert_eq!(st, StatusCode::OK);
+}
+
+/// Clients detect spaces support with an unauthenticated getSpace: 401
+/// AuthMissing here, where a PDS without spaces answers 501.
+#[tokio::test]
+async fn spaces_support_is_detectable() {
+    let h = harness(false).await;
+    let (st, v) = h
+        .call(
+            "GET",
+            "/xrpc/com.atproto.space.getSpace?space=at%3Aspace%2Fdid%3Aplc%3Aabc%2Fcom.example.room%2Fx",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::UNAUTHORIZED, Some("AuthMissing")),
+        "{v}"
+    );
+}

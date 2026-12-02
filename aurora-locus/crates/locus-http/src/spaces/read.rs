@@ -540,6 +540,16 @@ pub async fn get_repo(
     let req = mac_request(&headers, MacProfile::Commit, reader)?;
     let commit = current_commit(&s, &p.repo, &space).await?;
     let space_uri = space.to_string();
+    // The whole repo can't be handed out while part of it is taken down.
+    if s.store
+        .space_repo_has_takedowns(&p.repo, &space_uri)
+        .await?
+    {
+        return Err(XrpcError::named(
+            "RecordsTakendown",
+            "Records in this repo have been taken down",
+        ));
+    }
     // Every record, in the archive's order (bytewise by "collection/rkey").
     let mut records: BTreeMap<Vec<u8>, (String, String, Vec<u8>)> = BTreeMap::new();
     let mut after: Option<(String, String)> = None;
