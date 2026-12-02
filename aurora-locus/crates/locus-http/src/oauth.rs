@@ -914,7 +914,7 @@ async fn code_grant(
         .then(oreq::new_refresh_token);
     let now = locus_core::time::now_ms();
     let expires = token_expiry(client, now, now)?;
-    let scope = crate::lexicon::token_scope(s, p.scope.as_deref().unwrap_or("atproto"))
+    let scope = crate::lexicon::token_scope(s, p.scope.as_deref().unwrap_or("atproto"), &did)
         .await
         .map_err(|e| OAuthError::invalid_request(e.description))?;
     s.store
@@ -1022,7 +1022,9 @@ async fn refresh_grant(
         let token_id = oreq::new_token_id();
         let next = oreq::new_refresh_token();
         let expires = token_expiry(client, now, row.created_at)?;
-        let scope = crate::lexicon::token_scope(s, p.scope.as_deref().unwrap_or("atproto")).await?;
+        let scope =
+            crate::lexicon::token_scope(s, p.scope.as_deref().unwrap_or("atproto"), &row.did)
+                .await?;
         s.store
             .oauth_rotate_token(
                 row.id,

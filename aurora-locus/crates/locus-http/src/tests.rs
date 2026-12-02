@@ -5151,6 +5151,7 @@ async fn include_scopes_expand_from_a_published_permission_set() {
     let scope = crate::lexicon::token_scope(
         &h.state,
         "atproto include:com.example.cal.auth?aud=did:web:cal.example.com%23svc",
+        &did,
     )
     .await
     .unwrap();
@@ -5160,9 +5161,47 @@ async fn include_scopes_expand_from_a_published_permission_set() {
         "outside its namespace (app.bsky) is dropped"
     );
     assert!(
-        crate::lexicon::token_scope(&h.state, "atproto include:com.example.cal.missing")
+        crate::lexicon::token_scope(&h.state, "atproto include:com.example.cal.missing", &did)
             .await
             .is_err()
+    );
+
+    // A bare space grant takes its type's declared collections; `self`
+    // becomes the granting user. A grant naming its collections needs no
+    // declaration; a type that can't be resolved fails the grant.
+    let space = "com.example.cal.room";
+    let (st, v) = h
+        .post(
+            "com.atproto.repo.putRecord",
+            Some(&access),
+            json!({"repo": did, "collection": "com.atproto.lexicon.schema", "rkey": space, "record": {
+                "$type": "com.atproto.lexicon.schema",
+                "lexicon": 1,
+                "id": space,
+                "defs": {"main": {"type": "space", "key": "any",
+                    "collections": ["com.example.cal.rsvp", "com.example.cal.event"]}},
+            }}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let scope = crate::lexicon::token_scope(
+        &h.state,
+        "atproto space:com.example.cal.room space:com.example.cal.other?authority=*&collection=com.example.cal.note",
+        "did:plc:granter",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        scope,
+        "atproto space:com.example.cal.room?authority=did:plc:granter&collection=com.example.cal.event&collection=com.example.cal.rsvp space:com.example.cal.other?authority=*&collection=com.example.cal.note"
+    );
+    let e = crate::lexicon::token_scope(&h.state, "atproto space:com.example.cal.auth", &did)
+        .await
+        .unwrap_err();
+    assert!(
+        e.description.contains("not a space"),
+        "a permission set isn't a space type: {}",
+        e.description
     );
 }
 

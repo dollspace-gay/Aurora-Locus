@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- OAuth grants keep `space:` scopes, in the reference's canonical form.
+  At issuance a grant naming no collections takes the ones its space type
+  declares, and a type that can't be resolved fails the grant;
+  `authority=self` becomes the granting account. `transition:generic`
+  never covers a space.
+
 ### Security
 
 - Requests for Umbrae's methods (`com.atproto.space.*`,
