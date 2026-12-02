@@ -36,6 +36,7 @@ pub mod seq;
 pub mod settings;
 pub mod setup;
 pub mod shard;
+pub mod spaces;
 
 #[cfg(test)]
 mod tests;
