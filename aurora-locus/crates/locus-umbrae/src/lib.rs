@@ -15,6 +15,7 @@ use thiserror::Error;
 
 pub mod kem;
 
+pub use umbrae;
 pub use umbrae_core;
 pub use umbrae_lexicons;
 

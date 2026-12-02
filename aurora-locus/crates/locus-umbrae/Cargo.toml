@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 umbrae-core.workspace = true
 umbrae-lexicons.workspace = true
+umbrae.workspace = true
 proto-blue-lex-data.workspace = true
 proto-blue-lex-cbor.workspace = true
 thiserror.workspace = true
