@@ -661,6 +661,15 @@ pub async fn proxy(
     if is_umbrae_method(&lxm) {
         return umbrae_not_here();
     }
+    // A method proxied to this PDS's own Umbrae app that it doesn't serve.
+    if crate::spaces::app::enabled(&s)
+        && headers
+            .get("atproto-proxy")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|p| p == crate::spaces::app::service_ref(&s))
+    {
+        return umbrae_not_here();
+    }
     if crate::audience::is_prism_audience_call(&s, &headers, &lxm) {
         return crate::audience::proxied(&s, &lxm, method, &uri, &headers, body).await;
     }

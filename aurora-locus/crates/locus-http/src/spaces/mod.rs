@@ -7,6 +7,7 @@
 
 pub mod app;
 pub mod authorize;
+pub mod community;
 pub mod host;
 pub mod migrate;
 pub mod notify;

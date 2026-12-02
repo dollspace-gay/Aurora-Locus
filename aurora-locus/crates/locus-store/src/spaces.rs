@@ -1544,14 +1544,17 @@ pub struct Community {
     pub skey: String,
     pub name: String,
     pub description: String,
-    /// `open`, `request`, `invite` or `closed`.
+    /// `open`, `request` or `invite`.
     pub join_mode: String,
+    /// The role an account joins with when nothing else names one.
+    pub default_role: String,
     pub listed: bool,
     pub labeler: Option<String>,
     pub created_at: i64,
 }
 
 type CommunityRow = (
+    String,
     String,
     String,
     String,
@@ -1564,7 +1567,7 @@ type CommunityRow = (
 
 impl From<CommunityRow> for Community {
     fn from(
-        (key, skey, name, description, join_mode, listed, labeler, created_at): CommunityRow,
+        (key, skey, name, description, join_mode, default_role, listed, labeler, created_at): CommunityRow,
     ) -> Self {
         Self {
             key,
@@ -1572,6 +1575,7 @@ impl From<CommunityRow> for Community {
             name,
             description,
             join_mode,
+            default_role,
             listed,
             labeler,
             created_at,
@@ -1579,10 +1583,41 @@ impl From<CommunityRow> for Community {
     }
 }
 
-const COMMUNITY_COLS: &str = "key, skey, name, description, join_mode, listed, labeler, created_at";
+const COMMUNITY_COLS: &str =
+    "key, skey, name, description, join_mode, default_role, listed, labeler, created_at";
 
 /// A community member: (role, moderator).
 pub type CommunityRole = (String, bool);
+
+/// An account's standing in a community.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    /// `member`, `requested`, `invited` or `removed`.
+    pub state: String,
+    /// A member's role, or the one an invitation offers.
+    pub role: String,
+    pub moderator: bool,
+    /// The moderator an invitation names, when they chose to be named.
+    pub invited_by: Option<String>,
+    /// When the state was set (ms).
+    pub since: i64,
+}
+
+type StandingRow = (String, String, bool, Option<String>, i64);
+
+impl From<StandingRow> for Standing {
+    fn from((state, role, moderator, invited_by, since): StandingRow) -> Self {
+        Self {
+            state,
+            role,
+            moderator,
+            invited_by,
+            since,
+        }
+    }
+}
+
+const STANDING_COLS: &str = "state, role, moderator, invited_by, since";
 
 impl Store {
     /// Creates a community, or changes its details.
@@ -1590,9 +1625,10 @@ impl Store {
         on_pool!(
             self,
             format!(
-                "INSERT INTO umbrae_community ({COMMUNITY_COLS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+                "INSERT INTO umbrae_community ({COMMUNITY_COLS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
                  ON CONFLICT (key) DO UPDATE SET name = excluded.name, description = excluded.description, \
-                 join_mode = excluded.join_mode, listed = excluded.listed, labeler = excluded.labeler"
+                 join_mode = excluded.join_mode, default_role = excluded.default_role, \
+                 listed = excluded.listed, labeler = excluded.labeler"
             ),
             |q, ex| sqlx::query(q)
                 .bind(&c.key)
@@ -1600,6 +1636,7 @@ impl Store {
                 .bind(&c.name)
                 .bind(&c.description)
                 .bind(&c.join_mode)
+                .bind(&c.default_role)
                 .bind(c.listed)
                 .bind(&c.labeler)
                 .bind(c.created_at)
@@ -1637,7 +1674,7 @@ impl Store {
         Ok(row.map(Community::from))
     }
 
-    /// Adds a member, or changes its role.
+    /// Makes an account a member, or changes its role.
     pub async fn put_community_member(
         &self,
         key: &str,
@@ -1645,18 +1682,35 @@ impl Store {
         role: &str,
         moderator: bool,
     ) -> CoreResult<()> {
+        self.set_community_standing(key, did, "member", role, moderator, None)
+            .await
+    }
+
+    /// Sets an account's standing in a community, from now.
+    pub async fn set_community_standing(
+        &self,
+        key: &str,
+        did: &str,
+        state: &str,
+        role: &str,
+        moderator: bool,
+        invited_by: Option<&str>,
+    ) -> CoreResult<()> {
         on_pool!(
             self,
             format!(
-                "INSERT INTO umbrae_community_member (key, did, role, moderator, added_at) \
-                 VALUES ($1, $2, $3, $4, {PG_NOW_MS}) ON CONFLICT (key, did) DO UPDATE SET \
-                 role = excluded.role, moderator = excluded.moderator"
+                "INSERT INTO umbrae_community_member (key, did, {STANDING_COLS}) \
+                 VALUES ($1, $2, $3, $4, $5, $6, {PG_NOW_MS}) ON CONFLICT (key, did) DO UPDATE SET \
+                 state = excluded.state, role = excluded.role, moderator = excluded.moderator, \
+                 invited_by = excluded.invited_by, since = excluded.since"
             ),
             |q, ex| sqlx::query(q)
                 .bind(key)
                 .bind(did)
+                .bind(state)
                 .bind(role)
                 .bind(moderator)
+                .bind(invited_by)
                 .execute(ex)
                 .await
                 .map(|_| ())
@@ -1664,7 +1718,8 @@ impl Store {
         )
     }
 
-    /// Removes a member. Returns whether it was one.
+    /// Forgets an account's standing (it becomes a stranger). Returns
+    /// whether it had one.
     pub async fn remove_community_member(&self, key: &str, did: &str) -> CoreResult<bool> {
         on_pool!(
             self,
@@ -1679,7 +1734,7 @@ impl Store {
         )
     }
 
-    /// A member's role, if it's one.
+    /// A member's role, if it's a member.
     pub async fn community_member(
         &self,
         key: &str,
@@ -1687,7 +1742,8 @@ impl Store {
     ) -> CoreResult<Option<CommunityRole>> {
         on_pool!(
             self,
-            "SELECT role, moderator FROM umbrae_community_member WHERE key = $1 AND did = $2",
+            "SELECT role, moderator FROM umbrae_community_member \
+             WHERE key = $1 AND did = $2 AND state = 'member'",
             |q, ex| sqlx::query_as(q)
                 .bind(key)
                 .bind(did)
@@ -1695,6 +1751,109 @@ impl Store {
                 .await
                 .map_err(db_err)
         )
+    }
+
+    /// An account's standing in a community, if it has one.
+    pub async fn community_standing(&self, key: &str, did: &str) -> CoreResult<Option<Standing>> {
+        let row: Option<StandingRow> = on_pool!(
+            self,
+            format!(
+                "SELECT {STANDING_COLS} FROM umbrae_community_member WHERE key = $1 AND did = $2"
+            ),
+            |q, ex| sqlx::query_as(q)
+                .bind(key)
+                .bind(did)
+                .fetch_optional(ex)
+                .await
+                .map_err(db_err)
+        )?;
+        Ok(row.map(Standing::from))
+    }
+
+    /// The accounts in one state in a community, by DID, after `after`.
+    pub async fn community_standings(
+        &self,
+        key: &str,
+        state: &str,
+        after: Option<&str>,
+        limit: i64,
+    ) -> CoreResult<Vec<(String, Standing)>> {
+        let rows: Vec<(String, String, String, bool, Option<String>, i64)> = on_pool!(
+            self,
+            format!(
+                "SELECT did, {STANDING_COLS} FROM umbrae_community_member \
+                 WHERE key = $1 AND state = $2 AND did > $3 ORDER BY did LIMIT $4"
+            ),
+            |q, ex| sqlx::query_as(q)
+                .bind(key)
+                .bind(state)
+                .bind(after.unwrap_or(""))
+                .bind(limit)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(|(did, state, role, moderator, invited_by, since)| {
+                (
+                    did,
+                    Standing::from((state, role, moderator, invited_by, since)),
+                )
+            })
+            .collect())
+    }
+
+    /// The communities an account is a member of, by key, after `after`,
+    /// with its role and moderator flag in each.
+    pub async fn member_communities(
+        &self,
+        did: &str,
+        after: Option<&str>,
+        limit: i64,
+    ) -> CoreResult<Vec<(Community, CommunityRole)>> {
+        type Row = (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            bool,
+            Option<String>,
+            i64,
+            String,
+            bool,
+        );
+        let cols = COMMUNITY_COLS
+            .split(", ")
+            .map(|c| format!("c.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let rows: Vec<Row> = on_pool!(
+            self,
+            format!(
+                "SELECT {cols}, m.role, m.moderator FROM umbrae_community_member m \
+                 JOIN umbrae_community c ON c.key = m.key \
+                 WHERE m.did = $1 AND m.state = 'member' AND m.key > $2 ORDER BY m.key LIMIT $3"
+            ),
+            |q, ex| sqlx::query_as(q)
+                .bind(did)
+                .bind(after.unwrap_or(""))
+                .bind(limit)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(|(k, sk, n, d, j, dr, l, lb, c, role, moderator)| {
+                (
+                    Community::from((k, sk, n, d, j, dr, l, lb, c)),
+                    (role, moderator),
+                )
+            })
+            .collect())
     }
 
     /// Whether this app serves the account's private space.

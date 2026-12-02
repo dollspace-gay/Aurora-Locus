@@ -1532,7 +1532,8 @@ async fn the_app_decides_who_writes_and_reads_community_spaces() {
             skey: skey.clone(),
             name: "The Club".into(),
             description: String::new(),
-            join_mode: "closed".into(),
+            join_mode: "invite".into(),
+            default_role: "writer".into(),
             listed: false,
             labeler: Some(labeler.clone()),
             created_at: 1,
@@ -1633,4 +1634,422 @@ async fn the_app_decides_who_writes_and_reads_community_spaces() {
         )
         .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
+}
+
+/// A call to this PDS's own Umbrae app, through the caller's session with
+/// `atproto-proxy` naming the app.
+async fn app_call(
+    h: &Harness,
+    lxm: &str,
+    jwt: &str,
+    query: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value, axum::http::HeaderMap) {
+    let app = crate::spaces::app::service_ref(&h.state);
+    let mut req = Request::builder()
+        .method(if body.is_some() { "POST" } else { "GET" })
+        .uri(format!("/xrpc/{lxm}{query}"))
+        .header("host", h.state.hostname.clone())
+        .header("authorization", format!("Bearer {jwt}"))
+        .header("atproto-proxy", app);
+    let req = match body {
+        Some(b) => {
+            req = req.header("content-type", "application/json");
+            req.body(Body::from(b.to_string()))
+        }
+        None => req.body(Body::empty()),
+    }
+    .unwrap();
+    let res = h.app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let v = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
+    (status, v, headers)
+}
+
+fn club(key: &str, join_mode: &str, listed: bool, app: &str) -> locus_store::spaces::Community {
+    use locus_umbrae::umbrae_lexicons::{CommunityRef, community_skey};
+    locus_store::spaces::Community {
+        key: key.into(),
+        skey: community_skey(&CommunityRef::new(app, key).unwrap()),
+        name: format!("The {key}"),
+        description: String::new(),
+        join_mode: join_mode.into(),
+        default_role: "writer".into(),
+        listed,
+        labeler: None,
+        created_at: 1,
+    }
+}
+
+/// The membership methods: requests, decisions, invitations, removal and
+/// leaving, with moderators alone managing members, and an unlisted
+/// community hidden from strangers.
+#[tokio::test]
+async fn the_app_keeps_community_membership() {
+    let h = harness(false).await;
+    h.state
+        .settings
+        .set("umbrae.app", json!(true), "test")
+        .await
+        .unwrap();
+    let app = crate::spaces::app::service_ref(&h.state);
+    h.state
+        .store
+        .put_community(&club("club", "request", false, &app))
+        .await
+        .unwrap();
+    let (moder, mod_jwt) = account(&h, "clubmod").await;
+    let (asker, ask_jwt) = account(&h, "clubask").await;
+    let (guest, guest_jwt) = account(&h, "clubguest").await;
+    h.state
+        .store
+        .put_community_member("club", &moder, "writer", true)
+        .await
+        .unwrap();
+    let call = |lxm: &str, jwt: &str, query: String, body: Option<Value>| {
+        let (h, lxm, jwt) = (&h, format!("tools.umbrae.community.{lxm}"), jwt.to_owned());
+        async move {
+            let (st, v, _) = app_call(h, &lxm, &jwt, &query, body).await;
+            (st, v)
+        }
+    };
+    let err = |r: (StatusCode, Value)| (r.0, r.1["error"].as_str().map(str::to_owned));
+    let named = |st: StatusCode, e: &str| (st, Some(e.to_owned()));
+
+    // Unlisted: a stranger can't see it, but can ask to join.
+    assert_eq!(
+        err(call("getCommunity", &ask_jwt, "?key=club".into(), None).await),
+        named(StatusCode::BAD_REQUEST, "CommunityNotFound")
+    );
+    let (st, v, headers) = app_call(
+        &h,
+        "tools.umbrae.community.getCommunity",
+        &mod_jwt,
+        "?key=club",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["community"], json!({"app": app, "key": "club"}));
+    assert_eq!(
+        v["viewer"],
+        json!({"state": "member", "role": "writer", "moderator": true})
+    );
+    assert_eq!(
+        v["appClientId"],
+        json!(crate::spaces::app::client_id(&h.state))
+    );
+    assert_eq!(headers["cache-control"], "private, no-store");
+    let (st, v) = call(
+        "join",
+        &ask_jwt,
+        String::new(),
+        Some(json!({"key": "club"})),
+    )
+    .await;
+    assert_eq!((st, v), (StatusCode::OK, json!({"state": "requested"})));
+    let (_, v) = call("getCommunity", &ask_jwt, "?key=club".into(), None).await;
+    assert_eq!(
+        v["viewer"],
+        json!({"state": "requested", "moderator": false})
+    );
+
+    // Moderators alone see and decide requests.
+    assert_eq!(
+        err(call(
+            "listMembers",
+            &ask_jwt,
+            "?key=club&state=requested".into(),
+            None
+        )
+        .await),
+        named(StatusCode::FORBIDDEN, "NotAllowed")
+    );
+    let (st, v) = call(
+        "listMembers",
+        &mod_jwt,
+        "?key=club&state=requested".into(),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["members"][0]["did"], json!(asker));
+    assert_eq!(v["members"][0]["handle"], json!("clubask.pds.example.com"));
+    assert_eq!(
+        err(call("listMembers", &mod_jwt, "?key=club&limit=0".into(), None).await),
+        named(StatusCode::BAD_REQUEST, "InvalidRequest")
+    );
+    assert_eq!(
+        err(call(
+            "decide",
+            &mod_jwt,
+            String::new(),
+            Some(json!({"key": "club", "did": guest, "accept": true}))
+        )
+        .await),
+        named(StatusCode::BAD_REQUEST, "NoRequest")
+    );
+    let (st, v) = call(
+        "decide",
+        &mod_jwt,
+        String::new(),
+        Some(json!({"key": "club", "did": asker, "accept": true})),
+    )
+    .await;
+    assert_eq!((st, v), (StatusCode::OK, json!({"state": "member"})));
+    assert_eq!(
+        h.state
+            .store
+            .community_member("club", &asker)
+            .await
+            .unwrap(),
+        Some(("writer".into(), false))
+    );
+    let (_, v) = call("listMyCommunities", &ask_jwt, String::new(), None).await;
+    assert_eq!(
+        v,
+        json!({"communities": [{"community": {"app": app, "key": "club"}, "name": "The club", "role": "writer", "moderator": false}]})
+    );
+
+    // Removed: no longer a member, can't rejoin, until invited again.
+    let (st, _) = call(
+        "remove",
+        &mod_jwt,
+        String::new(),
+        Some(json!({"key": "club", "did": asker})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        h.state
+            .store
+            .community_member("club", &asker)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        err(call(
+            "join",
+            &ask_jwt,
+            String::new(),
+            Some(json!({"key": "club"}))
+        )
+        .await),
+        named(StatusCode::BAD_REQUEST, "Removed")
+    );
+    assert_eq!(
+        err(call("getCommunity", &ask_jwt, "?key=club".into(), None).await),
+        named(StatusCode::BAD_REQUEST, "CommunityNotFound")
+    );
+    let (_, v) = call(
+        "invite",
+        &mod_jwt,
+        String::new(),
+        Some(json!({"key": "club", "did": asker, "role": "reader"})),
+    )
+    .await;
+    assert_eq!(v, json!({"state": "invited"}));
+    let (_, v) = call(
+        "join",
+        &ask_jwt,
+        String::new(),
+        Some(json!({"key": "club"})),
+    )
+    .await;
+    assert_eq!(v, json!({"state": "member"}));
+    assert_eq!(
+        h.state
+            .store
+            .community_member("club", &asker)
+            .await
+            .unwrap(),
+        Some(("reader".into(), false))
+    );
+
+    // An invitation withdrawn leaves a stranger; only a pending one can be.
+    let (_, v) = call(
+        "invite",
+        &mod_jwt,
+        String::new(),
+        Some(json!({"key": "club", "did": guest})),
+    )
+    .await;
+    assert_eq!(v, json!({"state": "invited"}));
+    let (_, v) = call("getCommunity", &guest_jwt, "?key=club".into(), None).await;
+    assert_eq!(
+        v["viewer"],
+        json!({"state": "invited", "role": "writer", "moderator": false})
+    );
+    let (st, _) = call(
+        "cancelInvitation",
+        &mod_jwt,
+        String::new(),
+        Some(json!({"key": "club", "did": guest})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        err(call(
+            "cancelInvitation",
+            &mod_jwt,
+            String::new(),
+            Some(json!({"key": "club", "did": guest}))
+        )
+        .await),
+        named(StatusCode::BAD_REQUEST, "InvitationNotPending")
+    );
+    assert_eq!(
+        h.state
+            .store
+            .community_standing("club", &guest)
+            .await
+            .unwrap(),
+        None
+    );
+
+    // Leaving makes a stranger again.
+    let (st, _) = call(
+        "leave",
+        &ask_jwt,
+        String::new(),
+        Some(json!({"key": "club"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        h.state
+            .store
+            .community_standing("club", &asker)
+            .await
+            .unwrap(),
+        None
+    );
+
+    // Join modes: open admits at once, invite-only refuses.
+    h.state
+        .store
+        .put_community(&club("open", "open", true, &app))
+        .await
+        .unwrap();
+    h.state
+        .store
+        .put_community(&club("closed", "invite", true, &app))
+        .await
+        .unwrap();
+    let (_, v) = call(
+        "join",
+        &guest_jwt,
+        String::new(),
+        Some(json!({"key": "open"})),
+    )
+    .await;
+    assert_eq!(v, json!({"state": "member"}));
+    assert_eq!(
+        err(call(
+            "join",
+            &guest_jwt,
+            String::new(),
+            Some(json!({"key": "closed"}))
+        )
+        .await),
+        named(StatusCode::BAD_REQUEST, "JoinClosed")
+    );
+    let (_, v) = call("getCommunity", &guest_jwt, "?key=closed".into(), None).await;
+    assert_eq!(v["viewer"], json!({"state": "none", "moderator": false}));
+    assert_eq!(
+        err(call(
+            "join",
+            &guest_jwt,
+            String::new(),
+            Some(json!({"key": "nowhere"}))
+        )
+        .await),
+        named(StatusCode::BAD_REQUEST, "CommunityNotFound")
+    );
+}
+
+/// Another PDS forwards a member's call with a service token addressed to
+/// the app; with the app off the methods aren't answered here.
+#[tokio::test]
+async fn the_app_takes_service_auth_for_community_methods() {
+    let h = harness(false).await;
+    let app = crate::spaces::app::service_ref(&h.state);
+    h.state
+        .store
+        .put_community(&club("club", "open", true, &app))
+        .await
+        .unwrap();
+    let (_, jwt) = account(&h, "svcjoin").await;
+    let token = |lxm: &str| {
+        let (h, jwt, aud) = (&h, jwt.clone(), app.clone());
+        let lxm = lxm.to_owned();
+        async move {
+            let (st, v) = h
+                .call(
+                    "GET",
+                    &format!(
+                        "/xrpc/com.atproto.server.getServiceAuth?aud={}&lxm={lxm}",
+                        q(&aud)
+                    ),
+                    Some(&jwt),
+                    None,
+                )
+                .await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+            v["token"].as_str().unwrap().to_owned()
+        }
+    };
+    let get = "/xrpc/tools.umbrae.community.getCommunity?key=club";
+    h.state
+        .settings
+        .set("umbrae.app", json!(true), "test")
+        .await
+        .unwrap();
+    let t = token("tools.umbrae.community.getCommunity").await;
+    let (st, v) = h.call("GET", get, Some(&t), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["viewer"]["state"], "none");
+    // A token for another method is refused.
+    let t = token("tools.umbrae.community.join").await;
+    let (st, _) = h.call("GET", get, Some(&t), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    // A procedure's token works once.
+    let (st, v) = h
+        .call(
+            "POST",
+            "/xrpc/tools.umbrae.community.join",
+            Some(&t),
+            Some(json!({"key": "club"})),
+        )
+        .await;
+    assert_eq!((st, v), (StatusCode::OK, json!({"state": "member"})));
+    let (st, _) = h
+        .call(
+            "POST",
+            "/xrpc/tools.umbrae.community.join",
+            Some(&t),
+            Some(json!({"key": "club"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Off: a call proxied to the app isn't answered as one.
+    h.state
+        .settings
+        .set("umbrae.app", json!(false), "test")
+        .await
+        .unwrap();
+    let (st, _, _) = app_call(
+        &h,
+        "tools.umbrae.community.getCommunity",
+        &jwt,
+        "?key=club",
+        None,
+    )
+    .await;
+    assert_ne!(st, StatusCode::OK);
 }

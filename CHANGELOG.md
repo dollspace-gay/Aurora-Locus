@@ -90,6 +90,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   spaces (and in process, when it's their host too): nothing for any
   account but the community's labeler, which may write; reads only for its
   own attested client; and only while the space's authority is a writer.
+- The Umbrae app serves the community membership methods
+  (`tools.umbrae.community.getCommunity`, `listMyCommunities`, `join`,
+  `leave`, `listMembers`, `decide`, `invite`, `remove`,
+  `cancelInvitation`): to an account here through `atproto-proxy`, and to
+  another PDS's members by service auth. Communities join openly, by
+  request or by invitation; moderators manage requests, invitations and
+  removals; an unlisted community is hidden from strangers.
 
 ### Security
 
