@@ -1427,3 +1427,82 @@ async fn spaces_support_is_detectable() {
         "{v}"
     );
 }
+
+/// Locus as an Umbrae app: its service entry, client metadata and keys,
+/// and an attestation a space host accepts.
+#[tokio::test]
+async fn locus_as_an_app_has_a_client_identity() {
+    let h = harness(false).await;
+    let (st, _) = h
+        .call("GET", "/umbrae/client-metadata.json", None, None)
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "off by default");
+    h.state
+        .settings
+        .set("umbrae.app", json!(true), "test")
+        .await
+        .unwrap();
+    let (_, doc) = h.call("GET", "/.well-known/did.json", None, None).await;
+    assert!(
+        doc["service"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "#umbrae_app"),
+        "{doc}"
+    );
+    let (st, metadata) = h
+        .call("GET", "/umbrae/client-metadata.json", None, None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{metadata}");
+    let (st, jwks) = h.call("GET", "/umbrae/jwks.json", None, None).await;
+    assert_eq!(st, StatusCode::OK, "{jwks}");
+    let client_id = crate::spaces::app::client_id(&h.state);
+    assert_eq!(metadata["client_id"], json!(client_id));
+    // As though fetched from the network.
+    h.state.oauth_clients.seed(&client_id, metadata.clone());
+    h.state
+        .oauth_clients
+        .seed(metadata["jwks_uri"].as_str().unwrap(), jwks);
+
+    // A public-read space that admits only this app.
+    let (owner, owner_jwt) = account(&h, "appspace").await;
+    let (_, v) = h
+        .post(
+            "com.atproto.space.createSpace",
+            Some(&owner_jwt),
+            json!({"spaceType": "com.example.room", "skey": "apps", "policy": {
+                "$type": "com.atproto.memberspace.policy", "publicRead": true, "allowedApps": [client_id]}}),
+        )
+        .await;
+    let space = v["space"].as_str().unwrap().to_owned();
+    let key = locus_umbrae::CredentialKey::generate();
+    let authorize = |attestation: Option<String>| {
+        let (h, space, ck) = (&h, space.clone(), key.did_key());
+        async move {
+            let mut body = json!({"space": space, "credentialKey": ck});
+            if let Some(a) = attestation {
+                body["clientAttestation"] = json!(a);
+            }
+            h.post("com.atproto.space.authorizeSpaceSync", None, body)
+                .await
+        }
+    };
+    let (st, v) = authorize(None).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("AppNotAuthorized"))
+    );
+    let attestation = crate::spaces::app::attestation(&h.state, &owner)
+        .await
+        .unwrap();
+    let (st, v) = authorize(Some(attestation.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(v["credential"].is_string());
+    // An attestation works once.
+    let (st, v) = authorize(Some(attestation)).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("InvalidClientAttestation"))
+    );
+}

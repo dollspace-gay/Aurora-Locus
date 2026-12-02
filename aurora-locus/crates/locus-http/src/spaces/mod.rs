@@ -5,6 +5,7 @@
 //! sync routes. Handlers here answer 5xx only through
 //! [`XrpcError::hidden`], and never log space refs, DIDs or record content.
 
+pub mod app;
 pub mod authorize;
 pub mod host;
 pub mod migrate;

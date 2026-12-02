@@ -81,6 +81,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   attestation, as the policy allows. Deletion and lapsed-registration
   notices are typed `com.atproto.space.notifySpaceUpdate#spaceDeleted` and
   `#registrationExpired`, as the reference does.
+- The setting `umbrae.app` (off by default) runs Locus as an Umbrae app:
+  its service DID document names an `#umbrae_app` service, and it has an
+  OAuth client identity (`/umbrae/client-metadata.json`, a JWKS) whose key
+  signs its client attestations to space hosts.
 
 ### Security
 

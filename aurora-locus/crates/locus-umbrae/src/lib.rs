@@ -76,6 +76,52 @@ impl CredentialKey {
     }
 }
 
+/// An app's client key (P-256): published in its client metadata's JWKS,
+/// signing its client attestations to space hosts.
+pub struct AppKey(p256::ecdsa::SigningKey);
+
+impl AppKey {
+    /// A new key's 32-byte scalar, for storing.
+    #[must_use]
+    pub fn generate_bytes() -> zeroize::Zeroizing<Vec<u8>> {
+        zeroize::Zeroizing::new(
+            p256::ecdsa::SigningKey::random(&mut rand_core::OsRng)
+                .to_bytes()
+                .to_vec(),
+        )
+    }
+
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        p256::ecdsa::SigningKey::from_slice(bytes).ok().map(Self)
+    }
+
+    /// The public key as a JWK.
+    #[must_use]
+    pub fn jwk(&self, kid: &str) -> serde_json::Value {
+        use base64::Engine;
+        let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
+        let point = self.0.verifying_key().to_encoded_point(false);
+        serde_json::json!({
+            "kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig", "kid": kid,
+            "x": b64(point.x().map(|x| x.as_slice()).unwrap_or_default()),
+            "y": b64(point.y().map(|y| y.as_slice()).unwrap_or_default()),
+        })
+    }
+
+    /// A client attestation to the host of `authority`'s spaces.
+    #[must_use]
+    pub fn attestation(&self, client_id: &str, authority: &str, kid: &str, now: i64) -> String {
+        umbrae_core::tokens::create_client_attestation(
+            client_id,
+            authority,
+            Some(kid),
+            &umbrae_core::tokens::Signer::P256(self.0.clone()),
+            now,
+        )
+    }
+}
+
 /// A JSON value as a DRISL value (atproto JSON: no floats; `$bytes` and
 /// `$link` objects stay maps, which policy objects never hold).
 #[must_use]

@@ -285,6 +285,13 @@ pub static REGISTRY: &[Def] = &[
         description: "DNS servers (IP addresses) tried for _atproto lookups when the system resolver finds nothing.",
     },
     Def {
+        key: "umbrae.app",
+        kind: Kind::Bool,
+        default: "false",
+        env: None,
+        description: "Run Locus as an Umbrae app: the service (`#umbrae_app` on this PDS's DID) that Umbrae communities and private accounts can name to manage their spaces.",
+    },
+    Def {
         key: "identity.kem_keys_complete",
         kind: Kind::Bool,
         default: "false",

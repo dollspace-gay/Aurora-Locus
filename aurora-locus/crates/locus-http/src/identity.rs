@@ -964,11 +964,22 @@ pub(crate) fn service_document(s: &AppState) -> DidDocument {
                 did_key: s.secrets.audience_key.did(),
             },
         ],
-        services: vec![ServiceEntry {
-            fragment: "atproto_pds".into(),
-            kind: "AtprotoPersonalDataServer".into(),
-            endpoint: s.public_url.clone(),
-        }],
+        services: {
+            let mut services = vec![ServiceEntry {
+                fragment: "atproto_pds".into(),
+                kind: "AtprotoPersonalDataServer".into(),
+                endpoint: s.public_url.clone(),
+            }];
+            // Locus as an Umbrae app: the service its spaces' policies name.
+            if s.snapshot().bool("umbrae.app") {
+                services.push(ServiceEntry {
+                    fragment: crate::spaces::app::SERVICE_FRAGMENT.into(),
+                    kind: "UmbraeApp".into(),
+                    endpoint: s.public_url.clone(),
+                });
+            }
+            services
+        },
     }
 }
 
