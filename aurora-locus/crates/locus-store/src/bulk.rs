@@ -343,6 +343,7 @@ impl Tx {
                 .map_err(db_err))?;
         }
         self.set_hosted_did_web_doc(did, None).await?;
+        self.delete_kem_key(did).await?;
         Ok(())
     }
 

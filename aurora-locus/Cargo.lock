@@ -2831,6 +2831,7 @@ dependencies = [
  "locus-repo",
  "locus-store",
  "locus-sync",
+ "locus-umbrae",
  "locus-web",
  "proptest",
  "proto-blue-common",
@@ -3005,14 +3006,17 @@ name = "locus-umbrae"
 version = "0.2.0"
 dependencies = [
  "locus-repo",
+ "p256 0.13.2",
  "proptest",
  "proto-blue-lex-cbor",
  "proto-blue-lex-data",
  "proto-blue-lex-json",
+ "rand_core 0.6.4",
  "serde_json",
  "thiserror 2.0.21",
  "umbrae-core",
  "umbrae-lexicons",
+ "zeroize",
 ]
 
 [[package]]

@@ -13,6 +13,8 @@
 use proto_blue_lex_data::Cid;
 use thiserror::Error;
 
+pub mod kem;
+
 pub use umbrae_core;
 pub use umbrae_lexicons;
 

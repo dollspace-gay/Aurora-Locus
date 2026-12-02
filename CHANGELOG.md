@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declares, and a type that can't be resolved fails the grant;
   `authority=self` becomes the granting account. `transition:generic`
   never covers a space.
+- Each new account gets an `#atproto_kem` key (P-256) for spaces: a new
+  did:plc names it in its genesis operation, and a hosted did:web
+  document names it. An account migrating in gets one unpublished, which
+  `getRecommendedDidCredentials` offers for its next PLC operation. The
+  private key is sealed like signing keys and is in key backups; an
+  account's key is never replaced.
 
 ### Security
 

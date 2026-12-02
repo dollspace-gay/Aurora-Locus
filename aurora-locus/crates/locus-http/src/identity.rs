@@ -632,9 +632,15 @@ pub async fn get_recommended_did_credentials(
         rotation_keys.push(recovery);
     }
     rotation_keys.extend(s.accepted_plc_keys().into_iter().take(1));
+    let mut methods = json!({ "atproto": signing.did() });
+    // The KEM key whenever one is held, published or not (as the
+    // reference: a migrating client adds it this way).
+    if let Some(k) = s.store.kem_key(&authed.did).await? {
+        methods[locus_umbrae::kem::VERIFICATION_METHOD] = json!(k.did_key);
+    }
     let mut out = json!({
         "rotationKeys": rotation_keys,
-        "verificationMethods": { "atproto": signing.did() },
+        "verificationMethods": methods,
         "services": { "atproto_pds": { "type": "AtprotoPersonalDataServer", "endpoint": s.public_url } },
     });
     if let Some(a) = s.store.account_by_did(&authed.did).await? {

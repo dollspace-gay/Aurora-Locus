@@ -53,6 +53,18 @@ impl DidDocument {
         }
     }
 
+    /// With an `#atproto_kem` key (a P-256 did:key) as well, when given.
+    #[must_use]
+    pub fn with_kem(mut self, kem_did_key: Option<&str>) -> Self {
+        if let Some(k) = kem_did_key {
+            self.verification_methods.push(VerificationMethod {
+                fragment: "atproto_kem".into(),
+                did_key: k.to_owned(),
+            });
+        }
+        self
+    }
+
     /// The document a did:plc operation describes.
     #[must_use]
     pub fn from_plc(did: &str, op: &Operation) -> Self {

@@ -20,6 +20,7 @@ locus-identity.workspace = true
 locus-mail.workspace = true
 locus-blob.workspace = true
 locus-sync.workspace = true
+locus-umbrae.workspace = true
 futures.workspace = true
 reqwest.workspace = true
 url.workspace = true

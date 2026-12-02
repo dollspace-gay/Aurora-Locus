@@ -268,6 +268,91 @@ async fn a_space_repo_keeps_records_blobs_and_its_op_log() {
 }
 
 #[tokio::test]
+async fn a_kem_key_is_written_once_and_goes_with_the_account() {
+    use locus_core::keys::{MasterKey, SourceKind};
+    for b in backends().await {
+        let (s, n) = (&b.store, b.name);
+        let key = MasterKey::generate(SourceKind::File);
+        let did = "did:plc:kem";
+        assert_eq!(s.kem_key(did).await.unwrap(), None, "{n}");
+
+        let mut tx = s.begin().await.unwrap();
+        let held = tx
+            .put_kem_key(did, "did:key:zDnFirst", b"first", &key, false)
+            .await
+            .unwrap();
+        assert_eq!(held, "did:key:zDnFirst", "{n}");
+        // A second key never replaces the first.
+        let held = tx
+            .put_kem_key(did, "did:key:zDnSecond", b"second", &key, true)
+            .await
+            .unwrap();
+        assert_eq!(held, "did:key:zDnFirst", "{n}");
+        tx.commit().await.unwrap();
+        let row = s.kem_key(did).await.unwrap().unwrap();
+        assert_eq!(
+            (row.did_key.as_str(), row.published_at),
+            ("did:key:zDnFirst", None),
+            "{n}"
+        );
+        assert_eq!(
+            s.kem_private_key(did, &key)
+                .await
+                .unwrap()
+                .unwrap()
+                .as_slice(),
+            b"first",
+            "{n}"
+        );
+        assert_eq!(
+            s.unpublished_kem_keys("", 10).await.unwrap().len(),
+            1,
+            "{n}"
+        );
+
+        let mut tx = s.begin().await.unwrap();
+        tx.set_kem_key_state(did, false, Some("did-web"))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(
+            s.kem_key(did)
+                .await
+                .unwrap()
+                .unwrap()
+                .unpublishable
+                .as_deref(),
+            Some("did-web"),
+            "{n}"
+        );
+        let mut tx = s.begin().await.unwrap();
+        tx.set_kem_key_state(did, true, None).await.unwrap();
+        tx.commit().await.unwrap();
+        let row = s.kem_key(did).await.unwrap().unwrap();
+        assert!(
+            row.published_at.is_some() && row.unpublishable.is_none(),
+            "{n}"
+        );
+        assert!(
+            s.unpublished_kem_keys("", 10).await.unwrap().is_empty(),
+            "{n}"
+        );
+
+        let mut tx = s.begin().await.unwrap();
+        tx.delete_kem_key(did).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(s.kem_key(did).await.unwrap(), None, "{n}");
+        assert!(
+            s.get_secret(&crate::kem::kem_secret_name(did), &key)
+                .await
+                .unwrap()
+                .is_none(),
+            "{n}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn deleting_an_account_takes_its_space_repos_and_spaces() {
     for b in backends().await {
         let (s, n) = (&b.store, b.name);
