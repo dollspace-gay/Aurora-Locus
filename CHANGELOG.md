@@ -97,6 +97,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   another PDS's members by service auth. Communities join openly, by
   request or by invitation; moderators manage requests, invitations and
   removals; an unlisted community is hidden from strangers.
+- The Umbrae app syncs its writers' community spaces (umbrae-sync):
+  `tools.umbrae.community.registerSpace` checks the space's published
+  policy names the app and syncs it at once; hosts' `notifySpaceUpdate`
+  marks a space for the `umbrae-sync` job, which also renews credentials
+  and fetches every repo whole daily. A space on this PDS is read in
+  process.
 
 ### Security
 

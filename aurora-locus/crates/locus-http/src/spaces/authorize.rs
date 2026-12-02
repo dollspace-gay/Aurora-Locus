@@ -162,6 +162,14 @@ async fn confirm_registration(s: &AppState, space: &str, n: &Notify) -> XrpcResu
             "The notification endpoint didn't confirm the registration",
         )
     };
+    // This PDS's own Umbrae app answers in process.
+    if super::appsync::is_own_endpoint(s, &n.endpoint) {
+        return if super::appsync::confirm_in_process(s, space, &n.token).await {
+            Ok(())
+        } else {
+            Err(refused())
+        };
+    }
     let challenge = hex::encode(rand::random::<[u8; 16]>());
     let client = crate::pipethrough::client(s, true).map_err(|_| refused())?;
     let res = client

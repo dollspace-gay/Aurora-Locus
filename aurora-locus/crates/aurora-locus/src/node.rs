@@ -552,6 +552,7 @@ impl Node {
             }
             self.spawn_backup_schedule(Arc::clone(&state));
             self.spawn_space_notices(Arc::clone(&state));
+            self.spawn_umbrae_sync(Arc::clone(&state));
             self.spawn_hostname_migration(Arc::clone(&state));
             self.spawn_blob_migration(Arc::clone(&state));
             self.spawn_account_jobs(Arc::clone(&state));
@@ -1354,6 +1355,36 @@ impl Node {
                             }
                             let err = result.as_ref().err().map(ToString::to_string);
                             let _ = state.store.record_job_run(NAME, err.as_deref(), None).await;
+                            tokio::select! {
+                                () = cancel.cancelled() => return Ok(()),
+                                () = tokio::time::sleep(EVERY) => {}
+                            }
+                        }
+                    }
+                },
+            )));
+    }
+
+    /// The Umbrae app's sync of the spaces it reads: due spaces, credential
+    /// renewals and daily full fetches, on one node at a time. Idle while
+    /// the app is off.
+    fn spawn_umbrae_sync(&mut self, state: Arc<AppState>) {
+        const NAME: &str = "umbrae-sync";
+        const EVERY: Duration = Duration::from_secs(10);
+        self.tasks
+            .push(tokio::spawn(locus_store::runtime::run_leased(
+                self.store.clone(),
+                NAME.into(),
+                self.node_id.clone(),
+                DEFAULT_LEASE_TTL,
+                self.cancel.clone(),
+                move |_lease, cancel| {
+                    let state = Arc::clone(&state);
+                    async move {
+                        loop {
+                            if locus_http::spaces::appsync::pass(&state).await > 0 {
+                                let _ = state.store.record_job_run(NAME, None, None).await;
+                            }
                             tokio::select! {
                                 () = cancel.cancelled() => return Ok(()),
                                 () = tokio::time::sleep(EVERY) => {}

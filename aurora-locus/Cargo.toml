@@ -47,6 +47,7 @@ locus-umbrae = { path = "crates/locus-umbrae" }
 umbrae-core = "=0.11.0"
 umbrae-lexicons = "=0.11.0"
 umbrae = "=0.11.0"
+umbrae-sync = "=0.11.0"
 
 # proto-blue. Pinned through [patch.crates-io] below, so every crate that
 # depends on proto-blue (kryphocron-lexicons included) shares one copy.

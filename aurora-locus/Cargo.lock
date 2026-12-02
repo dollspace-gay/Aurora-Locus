@@ -3019,6 +3019,7 @@ dependencies = [
  "umbrae",
  "umbrae-core",
  "umbrae-lexicons",
+ "umbrae-sync",
  "zeroize",
 ]
 
@@ -5719,6 +5720,21 @@ dependencies = [
  "sha2 0.10.9",
  "umbrae-core",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "umbrae-sync"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78fdb0548ca05e7c5a5e7ff50591e1d1ac371a531c59a9e60e44f9acb59202fc"
+dependencies = [
+ "base64 0.22.1",
+ "p256 0.13.2",
+ "rand_core 0.6.4",
+ "serde",
+ "serde_json",
+ "umbrae-core",
+ "umbrae-lexicons",
 ]
 
 [[package]]

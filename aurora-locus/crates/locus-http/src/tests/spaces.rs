@@ -2053,3 +2053,150 @@ async fn the_app_takes_service_auth_for_community_methods() {
     .await;
     assert_ne!(st, StatusCode::OK);
 }
+
+/// registerSpace: the app syncs a writer's community space with its own
+/// attestation (here, in process), keeps a checked copy, and takes later
+/// writes when the host notifies it. Only writers register, and only a
+/// space with a published policy naming the app holds up.
+#[tokio::test]
+async fn the_app_syncs_a_writers_community_space() {
+    let h = harness(false).await;
+    h.state
+        .settings
+        .set("umbrae.app", json!(true), "test")
+        .await
+        .unwrap();
+    let (_, metadata) = h
+        .call("GET", "/umbrae/client-metadata.json", None, None)
+        .await;
+    let (_, jwks) = h.call("GET", "/umbrae/jwks.json", None, None).await;
+    let client_id = crate::spaces::app::client_id(&h.state);
+    h.state.oauth_clients.seed(&client_id, metadata.clone());
+    h.state
+        .oauth_clients
+        .seed(metadata["jwks_uri"].as_str().unwrap(), jwks);
+    let app = crate::spaces::app::service_ref(&h.state);
+    let community = club("club", "open", true, &app);
+    let skey = community.skey.clone();
+    h.state.store.put_community(&community).await.unwrap();
+    let (writer, writer_jwt) = account(&h, "syncwriter").await;
+    let (reader, reader_jwt) = account(&h, "syncreader").await;
+    h.state
+        .store
+        .put_community_member("club", &writer, "writer", false)
+        .await
+        .unwrap();
+    h.state
+        .store
+        .put_community_member("club", &reader, "reader", false)
+        .await
+        .unwrap();
+    let create = |jwt: &str, publish: bool| {
+        let body = json!({"spaceType": "tools.umbrae.space", "skey": skey, "policy": {
+            "$type": "com.atproto.managedspace.policy", "managingApp": app, "publishPolicy": publish}});
+        let (h, jwt) = (&h, jwt.to_owned());
+        async move {
+            let (st, v) = h
+                .post("com.atproto.space.createSpace", Some(&jwt), body)
+                .await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+            v["space"].as_str().unwrap().to_owned()
+        }
+    };
+    let space = create(&writer_jwt, true).await;
+    let write = |text: &str| {
+        let body = json!({"space": space, "repo": writer, "collection": "com.example.note", "record": note(text)});
+        let (h, jwt) = (&h, writer_jwt.clone());
+        async move {
+            let (st, v) = h
+                .post("com.atproto.space.createRecord", Some(&jwt), body)
+                .await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+        }
+    };
+    write("first").await;
+    let register = |jwt: &str| {
+        let (h, jwt) = (&h, jwt.to_owned());
+        async move {
+            let (st, v, _) = app_call(
+                h,
+                "tools.umbrae.community.registerSpace",
+                &jwt,
+                "",
+                Some(json!({"key": "club"})),
+            )
+            .await;
+            (st, v)
+        }
+    };
+    let (st, v) = register(&reader_jwt).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("NotAllowed"))
+    );
+    let (st, v) = register(&writer_jwt).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let notes = |h: &Harness| {
+        let space = space.clone();
+        let store = h.state.store.clone();
+        async move {
+            store
+                .synced_records(&space, None)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.collection == "com.example.note")
+                .count()
+        }
+    };
+    assert_eq!(notes(&h).await, 1);
+    let row = h.state.store.synced_space(&space).await.unwrap().unwrap();
+    assert!(row.expires_at.is_some() && row.full_at.is_some(), "{row:?}");
+
+    // A later write: the host notifies the app, which syncs it.
+    write("second").await;
+    let mut synced = 0;
+    for _ in 0..40 {
+        crate::spaces::appsync::pass(&h.state).await;
+        synced = notes(&h).await;
+        if synced == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(synced, 2, "the notified write reached the app's copy");
+
+    // Demoted to reader: no longer registers.
+    h.state
+        .store
+        .put_community_member("club", &writer, "reader", false)
+        .await
+        .unwrap();
+    let (st, v) = register(&writer_jwt).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("NotAllowed"))
+    );
+
+    // A space whose policy isn't published doesn't hold up.
+    let (other, other_jwt) = account(&h, "syncother").await;
+    h.state
+        .store
+        .put_community_member("club", &other, "writer", false)
+        .await
+        .unwrap();
+    let unpublished = create(&other_jwt, false).await;
+    let (st, v) = register(&other_jwt).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("SpaceNotFound"))
+    );
+    assert!(
+        h.state
+            .store
+            .synced_space(&unpublished)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

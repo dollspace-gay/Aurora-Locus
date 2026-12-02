@@ -35,6 +35,7 @@ const PROCEDURES: &[&str] = &[
     "invite",
     "remove",
     "cancelInvitation",
+    "registerSpace",
 ];
 
 /// A page of `listMyCommunities`.
@@ -116,7 +117,7 @@ async fn handle(
 }
 
 async fn answer(
-    s: &AppState,
+    s: &Arc<AppState>,
     lxm: &str,
     caller: &str,
     uri: &Uri,
@@ -132,6 +133,7 @@ async fn answer(
         "invite" => invite(s, caller, input(body)?).await,
         "remove" => remove(s, caller, input(body)?).await,
         "cancelInvitation" => cancel_invitation(s, caller, input(body)?).await,
+        "registerSpace" => register_space(s, caller, input(body)?).await,
         _ => Err(XrpcError::new(
             StatusCode::NOT_IMPLEMENTED,
             "MethodNotImplemented",
@@ -161,6 +163,14 @@ fn not_allowed() -> XrpcError {
         StatusCode::FORBIDDEN,
         "NotAllowed",
         "Only the community's moderators may do this",
+    )
+}
+
+fn not_allowed_role() -> XrpcError {
+    XrpcError::new(
+        StatusCode::FORBIDDEN,
+        "NotAllowed",
+        "Only the community's writers may do this",
     )
 }
 
@@ -515,6 +525,60 @@ async fn cancel_invitation(s: &AppState, caller: &str, p: TargetInput) -> XrpcRe
     }
     s.store.remove_community_member(&c.key, &p.did).await?;
     Ok(json!({}))
+}
+
+/// A writer's community space exists: the app syncs it now, registering
+/// for its notifications. The space must be the caller's own, at the
+/// community's key, with a published managed policy naming this app
+/// (`check_community_policy`): anything else is `SpaceNotFound`.
+async fn register_space(s: &Arc<AppState>, caller: &str, p: KeyParam) -> XrpcResult<Value> {
+    use locus_umbrae::umbrae_core::SpaceRef;
+    let (c, st) = visible(s, &p.key, caller).await?;
+    if !st.is_some_and(|st| st.state == "member" && st.role == "writer") {
+        return Err(not_allowed_role());
+    }
+    crate::ratelimit::limit_umbrae_register(s, caller).await?;
+    let space = SpaceRef::new(caller, "tools.umbrae.space", &c.skey)
+        .map_err(|_| XrpcError::invalid_request("invalid community space"))?;
+    let space_not_found = || XrpcError::named("SpaceNotFound", "Space not found");
+    let uri = space.to_string();
+    let was_synced = s.store.synced_space(&uri).await?.is_some();
+    let result = super::appsync::start(s, &space).await;
+    // The space must hold up as this community's: a published managed
+    // policy naming this app.
+    let sound = result.is_ok()
+        && super::appsync::published_policy(s, &space)
+            .await
+            .is_some_and(|policy| {
+                CommunityRef::new(&app::service_ref(s), &c.key).is_ok_and(|community| {
+                    locus_umbrae::umbrae::space::check_community_policy(&space, &community, &policy)
+                        .is_ok()
+                })
+            });
+    if sound {
+        return Ok(json!({}));
+    }
+    // A space the app can't sync, or that isn't sound, isn't kept as one
+    // it syncs (one it already synced keeps its copy on a host failure).
+    let refused = match &result {
+        Ok(()) => true,
+        Err(e) => matches!(
+            locus_umbrae::umbrae_sync::handoff_status(e),
+            locus_umbrae::umbrae_lexicons::DelegationStatus::Refused
+        ),
+    };
+    if refused || !was_synced {
+        super::appsync::stop(s, &uri).await;
+    }
+    if refused {
+        Err(space_not_found())
+    } else {
+        Err(XrpcError::new(
+            StatusCode::BAD_GATEWAY,
+            "UpstreamFailure",
+            "The space's host didn't answer",
+        ))
+    }
 }
 
 pub fn routes() -> axum::Router<Arc<AppState>> {

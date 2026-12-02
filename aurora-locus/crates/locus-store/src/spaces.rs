@@ -1869,3 +1869,407 @@ impl Store {
         )
     }
 }
+
+// ---------------------------------------------------------------- the Umbrae app's synced copies
+
+/// A space the Umbrae app syncs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncedSpace {
+    pub space: String,
+    /// umbrae-sync's `SpaceCursor`, as JSON.
+    pub cursor: String,
+    /// The notification registration's token.
+    pub notify_token: String,
+    /// When the credential held for it expires (Unix seconds).
+    pub expires_at: Option<i64>,
+    /// When it was last synced, and last fetched in full (ms).
+    pub synced_at: Option<i64>,
+    pub full_at: Option<i64>,
+    /// When the authority's host last changed (ms).
+    pub host_moved_at: Option<i64>,
+    /// When the host first answered `SpaceNotFound` after that (ms).
+    pub missing_since: Option<i64>,
+    /// Kept, but not shown.
+    pub unserved: bool,
+    pub created_at: i64,
+}
+
+type SyncedSpaceRow = (
+    String,
+    String,
+    String,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    bool,
+    i64,
+);
+
+impl From<SyncedSpaceRow> for SyncedSpace {
+    fn from(
+        (
+            space,
+            cursor,
+            notify_token,
+            expires_at,
+            synced_at,
+            full_at,
+            host_moved_at,
+            missing_since,
+            unserved,
+            created_at,
+        ): SyncedSpaceRow,
+    ) -> Self {
+        Self {
+            space,
+            cursor,
+            notify_token,
+            expires_at,
+            synced_at,
+            full_at,
+            host_moved_at,
+            missing_since,
+            unserved,
+            created_at,
+        }
+    }
+}
+
+const SYNCED_SPACE_COLS: &str = "space, cursor, notify_token, expires_at, synced_at, full_at, \
+     host_moved_at, missing_since, unserved, created_at";
+
+/// A record synced from a space.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncedRecord {
+    pub repo: String,
+    pub collection: String,
+    pub rkey: String,
+    pub cid: String,
+    /// DRISL.
+    pub value: Vec<u8>,
+    /// Passed Umbrae's checks; an invalid record is never shown.
+    pub valid: bool,
+    /// When the app first saw it (ms).
+    pub first_seen: i64,
+}
+
+type SyncedRecordRow = (String, String, String, String, Vec<u8>, bool, i64);
+
+impl From<SyncedRecordRow> for SyncedRecord {
+    fn from((repo, collection, rkey, cid, value, valid, first_seen): SyncedRecordRow) -> Self {
+        Self {
+            repo,
+            collection,
+            rkey,
+            cid,
+            value,
+            valid,
+            first_seen,
+        }
+    }
+}
+
+/// A record to keep from a sync.
+#[derive(Debug, Clone, Copy)]
+pub struct PutSyncedRecord<'a> {
+    pub repo: &'a str,
+    pub collection: &'a str,
+    pub rkey: &'a str,
+    pub cid: &'a str,
+    pub value: &'a [u8],
+    pub valid: bool,
+}
+
+impl Store {
+    /// Starts syncing a space, unless it already is. Returns whether it's
+    /// new.
+    pub async fn put_synced_space(
+        &self,
+        space: &str,
+        cursor: &str,
+        notify_token: &str,
+    ) -> CoreResult<bool> {
+        on_pool!(
+            self,
+            format!(
+                "INSERT INTO umbrae_synced_space (space, cursor, notify_token, created_at) \
+                 VALUES ($1, $2, $3, {PG_NOW_MS}) ON CONFLICT (space) DO NOTHING"
+            ),
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .bind(cursor)
+                .bind(notify_token)
+                .execute(ex)
+                .await
+                .map(|r| r.rows_affected() == 1)
+                .map_err(db_err)
+        )
+    }
+
+    pub async fn synced_space(&self, space: &str) -> CoreResult<Option<SyncedSpace>> {
+        let row: Option<SyncedSpaceRow> = on_pool!(
+            self,
+            format!("SELECT {SYNCED_SPACE_COLS} FROM umbrae_synced_space WHERE space = $1"),
+            |q, ex| sqlx::query_as(q)
+                .bind(space)
+                .fetch_optional(ex)
+                .await
+                .map_err(db_err)
+        )?;
+        Ok(row.map(SyncedSpace::from))
+    }
+
+    /// The synced spaces, by ref, after `after`.
+    pub async fn synced_spaces(&self, after: &str, limit: i64) -> CoreResult<Vec<SyncedSpace>> {
+        let rows: Vec<SyncedSpaceRow> = on_pool!(
+            self,
+            format!(
+                "SELECT {SYNCED_SPACE_COLS} FROM umbrae_synced_space WHERE space > $1 \
+                 ORDER BY space LIMIT $2"
+            ),
+            |q, ex| sqlx::query_as(q)
+                .bind(after)
+                .bind(limit)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )?;
+        Ok(rows.into_iter().map(SyncedSpace::from).collect())
+    }
+
+    /// Marks a synced space due for a sync (a host said it changed).
+    /// Returns whether the app syncs it.
+    pub async fn mark_synced_space_due(&self, space: &str) -> CoreResult<bool> {
+        on_pool!(
+            self,
+            "UPDATE umbrae_synced_space SET due = TRUE WHERE space = $1",
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .execute(ex)
+                .await
+                .map(|r| r.rows_affected() == 1)
+                .map_err(db_err)
+        )
+    }
+
+    /// The synced spaces that need work: due, a credential missing or
+    /// expiring before `renew_before` (Unix seconds), or no full fetch since
+    /// `full_before` (ms).
+    pub async fn synced_spaces_needing(
+        &self,
+        renew_before: i64,
+        full_before: i64,
+        limit: i64,
+    ) -> CoreResult<Vec<SyncedSpace>> {
+        let rows: Vec<SyncedSpaceRow> = on_pool!(
+            self,
+            format!(
+                "SELECT {SYNCED_SPACE_COLS} FROM umbrae_synced_space WHERE due \
+                 OR expires_at IS NULL OR expires_at < $1 OR full_at IS NULL OR full_at < $2 \
+                 ORDER BY space LIMIT $3"
+            ),
+            |q, ex| sqlx::query_as(q)
+                .bind(renew_before)
+                .bind(full_before)
+                .bind(limit)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )?;
+        Ok(rows.into_iter().map(SyncedSpace::from).collect())
+    }
+
+    /// Notes a new credential for a synced space.
+    pub async fn set_synced_space_expiry(&self, space: &str, expires_at: i64) -> CoreResult<()> {
+        on_pool!(
+            self,
+            "UPDATE umbrae_synced_space SET expires_at = $2 WHERE space = $1",
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .bind(expires_at)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// Notes what the host's answers say of a space's availability.
+    pub async fn set_synced_space_presence(
+        &self,
+        space: &str,
+        host_moved_at: Option<i64>,
+        missing_since: Option<i64>,
+        unserved: bool,
+    ) -> CoreResult<()> {
+        on_pool!(
+            self,
+            "UPDATE umbrae_synced_space SET host_moved_at = $2, missing_since = $3, unserved = $4 \
+             WHERE space = $1",
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .bind(host_moved_at)
+                .bind(missing_since)
+                .bind(unserved)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// The CIDs held for a synced space's records: (repo, collection, rkey,
+    /// cid).
+    pub async fn synced_cids(
+        &self,
+        space: &str,
+    ) -> CoreResult<Vec<(String, String, String, String)>> {
+        on_pool!(
+            self,
+            "SELECT repo, collection, rkey, cid FROM umbrae_synced_record WHERE space = $1",
+            |q, ex| sqlx::query_as(q)
+                .bind(space)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// A synced space's records, optionally of one repo.
+    pub async fn synced_records(
+        &self,
+        space: &str,
+        repo: Option<&str>,
+    ) -> CoreResult<Vec<SyncedRecord>> {
+        let rows: Vec<SyncedRecordRow> = on_pool!(
+            self,
+            "SELECT repo, collection, rkey, cid, value, valid, first_seen FROM umbrae_synced_record \
+             WHERE space = $1 AND ($2 = '' OR repo = $2) ORDER BY repo, collection, rkey",
+            |q, ex| sqlx::query_as(q)
+                .bind(space)
+                .bind(repo.unwrap_or(""))
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )?;
+        Ok(rows.into_iter().map(SyncedRecord::from).collect())
+    }
+
+    /// Stops syncing a space and drops its copy.
+    pub async fn delete_synced_space(&self, space: &str) -> CoreResult<()> {
+        let mut tx = self.begin().await?;
+        tx.delete_synced_records(space, None).await?;
+        on_tx!(
+            &mut tx,
+            "DELETE FROM umbrae_synced_space WHERE space = $1",
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )?;
+        tx.commit().await
+    }
+}
+
+impl Tx {
+    /// Drops a synced space's records, or one repo's.
+    pub async fn delete_synced_records(
+        &mut self,
+        space: &str,
+        repo: Option<&str>,
+    ) -> CoreResult<()> {
+        on_tx!(
+            self,
+            "DELETE FROM umbrae_synced_record WHERE space = $1 AND ($2 = '' OR repo = $2)",
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .bind(repo.unwrap_or(""))
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// Keeps a synced record, its first sighting kept across updates.
+    pub async fn put_synced_record(
+        &mut self,
+        space: &str,
+        r: PutSyncedRecord<'_>,
+    ) -> CoreResult<()> {
+        on_tx!(
+            self,
+            format!(
+                "INSERT INTO umbrae_synced_record \
+                 (space, repo, collection, rkey, cid, value, valid, first_seen) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, {PG_NOW_MS}) \
+                 ON CONFLICT (space, repo, collection, rkey) DO UPDATE SET \
+                 cid = excluded.cid, value = excluded.value, valid = excluded.valid"
+            ),
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .bind(r.repo)
+                .bind(r.collection)
+                .bind(r.rkey)
+                .bind(r.cid)
+                .bind(r.value)
+                .bind(r.valid)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    pub async fn delete_synced_record(
+        &mut self,
+        space: &str,
+        repo: &str,
+        collection: &str,
+        rkey: &str,
+    ) -> CoreResult<()> {
+        on_tx!(
+            self,
+            "DELETE FROM umbrae_synced_record \
+             WHERE space = $1 AND repo = $2 AND collection = $3 AND rkey = $4",
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .bind(repo)
+                .bind(collection)
+                .bind(rkey)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// Where a synced space got to: its cursor, and that it synced now
+    /// (`full`: every repo fetched whole).
+    pub async fn set_synced_cursor(
+        &mut self,
+        space: &str,
+        cursor: &str,
+        full: bool,
+    ) -> CoreResult<()> {
+        on_tx!(
+            self,
+            format!(
+                "UPDATE umbrae_synced_space SET cursor = $2, synced_at = {PG_NOW_MS}, due = FALSE, \
+                 full_at = CASE WHEN $3 THEN {PG_NOW_MS} ELSE full_at END WHERE space = $1"
+            ),
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .bind(cursor)
+                .bind(full)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+}

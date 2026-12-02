@@ -165,6 +165,15 @@ async fn post(
     token: Option<&str>,
     body: &Value,
 ) -> Delivery {
+    // This PDS's own Umbrae app takes its notifications in process.
+    if nsid == "com.atproto.space.notifySpaceUpdate" && super::appsync::is_own_endpoint(s, endpoint)
+    {
+        return if super::appsync::notified_in_process(s, body).await {
+            Delivery::Done
+        } else {
+            Delivery::Refused("not a registration here".into())
+        };
+    }
     let client = match crate::pipethrough::client(s, true) {
         Ok(c) => c,
         Err(e) => return Delivery::Retry(e.message),

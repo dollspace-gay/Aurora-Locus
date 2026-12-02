@@ -443,6 +443,17 @@ pub async fn limit_space_write(s: &AppState, did: &str, points: i64) -> XrpcResu
     limit(s, &[(hour, did, points), (day, did, points)]).await
 }
 
+/// The Umbrae app's `registerSpace`, per caller: each call syncs a space
+/// at once.
+pub async fn limit_umbrae_register(s: &AppState, did: &str) -> XrpcResult<()> {
+    let hour = Bucket {
+        name: "umbrae-register-hour",
+        window_ms: HOUR,
+        points: 60,
+    };
+    limit(s, &[(hour, did, 1)]).await
+}
+
 /// Write notices from other PDSes, per issuing repo (the reference's
 /// 1500 an hour and 10000 a day).
 pub async fn limit_space_notify(s: &AppState, iss: &str) -> XrpcResult<()> {

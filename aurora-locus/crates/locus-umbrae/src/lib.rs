@@ -18,6 +18,7 @@ pub mod kem;
 pub use umbrae;
 pub use umbrae_core;
 pub use umbrae_lexicons;
+pub use umbrae_sync;
 
 /// Bytes proto-blue wrote that Umbrae can't take as they are.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -73,6 +74,31 @@ impl CredentialKey {
         audience: &str,
     ) -> umbrae_core::httpsig::SignatureFields {
         umbrae_core::httpsig::sign_credential_use(authorization, audience, &self.0)
+    }
+
+    /// The credential `token` (already verified: issued by the space's
+    /// authority, for `space`, bound to this key) with this key, as
+    /// umbrae-sync presents it. For an app authorized by its own client
+    /// attestation, with no delegation, which umbrae-sync's `authorize`
+    /// doesn't make.
+    #[must_use]
+    pub fn into_sync_credential(
+        self,
+        space: &umbrae_core::SpaceRef,
+        token: &str,
+        expires_at: i64,
+        space_rev: Option<&str>,
+    ) -> Option<umbrae_sync::Credential> {
+        use base64::Engine as _;
+        let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(self.0.to_bytes());
+        serde_json::from_value(serde_json::json!({
+            "space": space.to_string(),
+            "token": token,
+            "key": key,
+            "expires_at": expires_at,
+            "space_rev": space_rev,
+        }))
+        .ok()
     }
 }
 
