@@ -75,6 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the repo's `getRepo` answers `RecordsTakendown` until it's
   restored. The consent page describes `space:` grants, with a warning on
   one that covers every kind of space of every account.
+- Outbound HTTPS trusts the system's certificate store as well as the
+  bundled roots, so a private CA can be added (`SSL_CERT_FILE`).
 
 ### Security
 

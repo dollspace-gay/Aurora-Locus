@@ -88,7 +88,9 @@ hmac = "0.12"
 chacha20poly1305 = "0.10"
 zeroize = "1"
 base64 = "0.22"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "http2", "stream"] }
+# Bundled roots, plus the system's (which honour SSL_CERT_FILE / SSL_CERT_DIR,
+# for a private CA).
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json", "http2", "stream"] }
 tempfile = "3"
 rpassword = "7"
 sha1 = "0.10"
