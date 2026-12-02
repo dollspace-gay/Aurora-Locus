@@ -16,6 +16,7 @@ mod labeler_access;
 mod protocol;
 mod report_client;
 mod security;
+mod spaces;
 mod umbrae;
 
 use std::collections::HashMap;

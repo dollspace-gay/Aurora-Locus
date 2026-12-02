@@ -33,6 +33,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one its document has (`IncorrectKemKey`). With the new setting
   `identity.kem_keys_complete`, every operation must keep it, and
   activation checks the document names it.
+- Space repos (atproto spaces): an account writes records into its repo
+  in any space with `com.atproto.space.createRecord`, `putRecord`,
+  `deleteRecord`, `applyWrites` and `clearRecords` (a `space:` grant, or a
+  full session; never an app password). Each write is one commit: a new
+  rev, the repo's set hash, and an op log entry per record. Writes to a
+  space the account is the authority of need the space to exist here;
+  writes to anyone else's space don't. Referenced blobs become permanent;
+  the published configuration collections can't be written directly.
+  Space writes have their own rate limits (5000 points an hour, 35000 a
+  day; create 3, update 2, delete 1). Nothing reaches the public repo or
+  the firehose.
+- Reading space repos: `getRecord`, `listRecords`, `getLatestCommit`,
+  `listRepoOps`, `getRepo` (STAR), `getBlob`, `listBlobs` and
+  `listSpaces`, by the account itself or by a syncer presenting a space
+  credential, signed for the repo it reads. A syncer must ask for a MAC
+  on commit and record responses; it's keyed with the account's
+  `#atproto_kem` key. `getDelegationToken` and `notifyCredentialsRevoked`.
+  A blob only space records use is never served by the public
+  `com.atproto.sync.getBlob`.
 
 ### Security
 

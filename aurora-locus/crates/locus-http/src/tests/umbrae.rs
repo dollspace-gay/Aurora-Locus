@@ -58,9 +58,11 @@ async fn umbrae_methods_are_answered_here_and_never_forwarded() {
         let (st, _, body) = h
             .raw(method, path, Some(&access), b"{}".to_vec(), &hs)
             .await;
-        let v: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(st, StatusCode::NOT_IMPLEMENTED, "{method} {path}: {v}");
-        assert_eq!(v["error"], "MethodNotImplemented", "{path}");
+        let text = String::from_utf8_lossy(&body);
+        // Answered here: served (a refusal of this empty input), or
+        // MethodNotImplemented without a handler; never the AppView's answer.
+        assert!(!text.contains("leaked"), "{method} {path}: {text}");
+        assert_ne!(st, StatusCode::OK, "{method} {path}: {text}");
     }
     assert!(
         seen.lock().unwrap().is_empty(),

@@ -39,6 +39,42 @@ pub fn record_value(bytes: &[u8]) -> Result<umbrae_core::Value, BridgeError> {
     umbrae_core::drisl::decode(bytes).map_err(BridgeError::Drisl)
 }
 
+/// An account's signing key (a secp256k1 scalar, as Locus stores it) as
+/// the signer Umbrae's tokens take.
+pub fn k256_signer(private_key: &[u8]) -> Option<umbrae_core::tokens::Signer> {
+    k256::ecdsa::SigningKey::from_slice(private_key)
+        .ok()
+        .map(umbrae_core::tokens::Signer::K256)
+}
+
+/// A syncer's key for a space credential: the P-256 key the credential is
+/// bound to (`cnf.kid`), signing each use of it.
+pub struct CredentialKey(p256::ecdsa::SigningKey);
+
+impl CredentialKey {
+    #[must_use]
+    pub fn generate() -> Self {
+        Self(p256::ecdsa::SigningKey::random(&mut rand_core::OsRng))
+    }
+
+    /// The `did:key` a credential is bound to.
+    #[must_use]
+    pub fn did_key(&self) -> String {
+        umbrae_core::didkey::format_p256(&self.0.verifying_key().into())
+    }
+
+    /// The `Signature-Input` and `Signature` values for presenting a
+    /// credential (the whole `Authorization` value) to `audience`.
+    #[must_use]
+    pub fn sign_use(
+        &self,
+        authorization: &str,
+        audience: &str,
+    ) -> umbrae_core::httpsig::SignatureFields {
+        umbrae_core::httpsig::sign_credential_use(authorization, audience, &self.0)
+    }
+}
+
 /// The record's contribution to a space repo's set hash.
 pub fn set_hash_element(collection: &str, rkey: &str, cid: &Cid) -> String {
     umbrae_core::lthash::record_element(collection, rkey, &cid.to_string_base32())

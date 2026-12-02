@@ -432,6 +432,29 @@ impl Tx {
         )
     }
 
+    /// The blobs a record links now.
+    pub async fn space_record_blob_cids(
+        &mut self,
+        repo: &str,
+        space: &str,
+        collection: &str,
+        rkey: &str,
+    ) -> CoreResult<Vec<String>> {
+        on_tx!(
+            self,
+            "SELECT blob_cid FROM space_record_blob \
+             WHERE repo = $1 AND space = $2 AND collection = $3 AND rkey = $4",
+            |q, ex| sqlx::query_scalar(q)
+                .bind(repo)
+                .bind(space)
+                .bind(collection)
+                .bind(rkey)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
     /// Appends one write's ops to the op log, numbered from 0 under `rev`.
     pub async fn append_space_ops(
         &mut self,
@@ -653,6 +676,127 @@ impl Store {
         Ok(rows.into_iter().map(SpaceRecord::from).collect())
     }
 
+    /// A page of a space repo's records in descending (collection, rkey)
+    /// order (the reference lists by URI descending), before `before`
+    /// (exclusive), within `collection` when given.
+    pub async fn list_space_records_desc(
+        &self,
+        repo: &str,
+        space: &str,
+        collection: Option<&str>,
+        before: Option<(&str, &str)>,
+        limit: i64,
+    ) -> CoreResult<Vec<SpaceRecord>> {
+        let rows: Vec<RecordRow> = on_pool!(
+            self,
+            format!(
+                "SELECT {RECORD_COLS} FROM space_record WHERE repo = $1 AND space = $2 \
+                 AND ($3 = '' OR collection = $3) \
+                 AND ($4 = '' OR collection < $4 OR (collection = $4 AND rkey < $5)) \
+                 ORDER BY collection DESC, rkey DESC LIMIT $6"
+            ),
+            |q, ex| sqlx::query_as(q)
+                .bind(repo)
+                .bind(space)
+                .bind(collection.unwrap_or(""))
+                .bind(before.map_or("", |b| b.0))
+                .bind(before.map_or("", |b| b.1))
+                .bind(limit)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )?;
+        Ok(rows.into_iter().map(SpaceRecord::from).collect())
+    }
+
+    /// Every space repo `repo` has: (space, rev, set hash).
+    pub async fn space_repos_of(&self, repo: &str) -> CoreResult<Vec<(String, String, Vec<u8>)>> {
+        on_pool!(
+            self,
+            "SELECT space, rev, set_hash FROM space_repo WHERE repo = $1 ORDER BY space",
+            |q, ex| sqlx::query_as(q)
+                .bind(repo)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// The live spaces `authority` is the authority of.
+    pub async fn spaces_of_authority(&self, authority: &str) -> CoreResult<Vec<Space>> {
+        let rows: Vec<SpaceRow> = on_pool!(
+            self,
+            format!(
+                "SELECT {SPACE_COLS} FROM space WHERE authority = $1 AND deleted_at IS NULL ORDER BY uri"
+            ),
+            |q, ex| sqlx::query_as(q)
+                .bind(authority)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )?;
+        Ok(rows.into_iter().map(Space::from).collect())
+    }
+
+    /// The latest space rev a space's writer set recorded.
+    pub async fn space_rev(&self, space: &str) -> CoreResult<Option<String>> {
+        on_pool!(
+            self,
+            "SELECT MAX(space_rev) FROM space_writer WHERE space = $1",
+            |q, ex| sqlx::query_scalar(q)
+                .bind(space)
+                .fetch_one(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Whether the space's authority revoked this credential.
+    pub async fn space_credential_revoked(&self, space: &str, jti: &str) -> CoreResult<bool> {
+        on_pool!(
+            self,
+            "SELECT EXISTS (SELECT 1 FROM space_revoked_credential WHERE space = $1 AND jti = $2)",
+            |q, ex| sqlx::query_scalar(q)
+                .bind(space)
+                .bind(jti)
+                .fetch_one(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Records revoked credentials, each kept until `keep_until` (ms), and
+    /// drops the ones whose time has passed.
+    pub async fn revoke_space_credentials(
+        &self,
+        space: &str,
+        jtis: &[String],
+        keep_until: i64,
+    ) -> CoreResult<()> {
+        let mut tx = self.begin().await?;
+        for jti in jtis {
+            on_tx!(
+                &mut tx,
+                "INSERT INTO space_revoked_credential (space, jti, expires_at) VALUES ($1, $2, $3) \
+                 ON CONFLICT (space, jti) DO UPDATE SET expires_at = excluded.expires_at",
+                |q, ex| sqlx::query(q)
+                    .bind(space)
+                    .bind(jti)
+                    .bind(keep_until)
+                    .execute(ex)
+                    .await
+                    .map(|_| ())
+                    .map_err(db_err)
+            )?;
+        }
+        on_tx!(
+            &mut tx,
+            format!("DELETE FROM space_revoked_credential WHERE expires_at < {PG_NOW_MS}"),
+            |q, ex| sqlx::query(q).execute(ex).await.map(|_| ()).map_err(db_err)
+        )?;
+        tx.commit().await
+    }
+
     /// A page of a space repo's op log in (rev, idx) order: ops with a rev
     /// after `since` (exclusive), and after `after` (exclusive) for paging.
     pub async fn list_space_ops(
@@ -715,6 +859,22 @@ impl Store {
                 .bind(after.unwrap_or(""))
                 .bind(limit)
                 .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Whether a blob is linked from this account's space records and from
+    /// none of its public records: the public sync routes never serve it.
+    pub async fn blob_space_only(&self, did: &str, blob_cid: &str) -> CoreResult<bool> {
+        on_pool!(
+            self,
+            "SELECT EXISTS (SELECT 1 FROM space_record_blob WHERE repo = $1 AND blob_cid = $2) \
+             AND NOT EXISTS (SELECT 1 FROM record_blob WHERE did = $1 AND blob_cid = $2)",
+            |q, ex| sqlx::query_scalar(q)
+                .bind(did)
+                .bind(blob_cid)
+                .fetch_one(ex)
                 .await
                 .map_err(db_err)
         )

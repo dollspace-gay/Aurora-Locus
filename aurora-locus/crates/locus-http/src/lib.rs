@@ -52,6 +52,7 @@ pub mod server;
 pub mod setup;
 pub mod shard;
 pub mod socket;
+pub mod spaces;
 pub mod state;
 pub mod sync;
 pub mod web;
@@ -447,6 +448,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(entryway::routes())
         .merge(repair::routes())
         .merge(kem_keys::routes())
+        .merge(spaces::write::routes())
+        .merge(spaces::read::routes())
         // Every other XRPC method goes to another service.
         .route("/xrpc/{nsid}", axum::routing::any(pipethrough::proxy))
         // A grouped operator method's role, before its body is parsed.

@@ -361,7 +361,9 @@ impl Store {
     pub async fn release_quarantined_blob(&self, did: &str, cid: &str) -> CoreResult<()> {
         let q = sql(
             "UPDATE blob SET review_hold = {3}, scan_status = 'allowed', state = CASE WHEN EXISTS \
-             (SELECT 1 FROM record_blob r WHERE r.did = {1} AND r.blob_cid = {2}) THEN 'permanent' ELSE 'temp' END \
+             (SELECT 1 FROM record_blob r WHERE r.did = {1} AND r.blob_cid = {2}) OR EXISTS \
+             (SELECT 1 FROM space_record_blob sr WHERE sr.repo = {1} AND sr.blob_cid = {2}) \
+             THEN 'permanent' ELSE 'temp' END \
              WHERE did = {1} AND cid = {2} AND state = 'quarantined' AND takedown_ref IS NULL",
             self.is_postgres(),
         );

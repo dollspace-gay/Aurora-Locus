@@ -427,6 +427,22 @@ pub async fn limit_repo_write(s: &AppState, did: &str, points: i64) -> XrpcResul
     limit(s, &[(hour, did, points), (day, did, points)]).await
 }
 
+/// Space writes, apart from public repo writes (the reference's
+/// `space-write-hour` and `space-write-day`): create 3, update 2, delete 1.
+pub async fn limit_space_write(s: &AppState, did: &str, points: i64) -> XrpcResult<()> {
+    let hour = Bucket {
+        name: "space-write-hour",
+        window_ms: HOUR,
+        points: 5000,
+    };
+    let day = Bucket {
+        name: "space-write-day",
+        window_ms: DAY,
+        points: 35_000,
+    };
+    limit(s, &[(hour, did, points), (day, did, points)]).await
+}
+
 // ---------------------------------------------------------------- client IP
 
 /// Whether `ip` is in `cidr` (`a.b.c.d/n`, `x::/n`, or a bare address).
