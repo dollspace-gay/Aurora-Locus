@@ -1,0 +1,24 @@
+[package]
+name = "locus-umbrae"
+description = "Umbrae for Locus: the permissioned-data protocol pieces Locus hosts, bridged to its proto-blue types"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+umbrae-core.workspace = true
+umbrae-lexicons.workspace = true
+proto-blue-lex-data.workspace = true
+proto-blue-lex-cbor.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+locus-repo.workspace = true
+proto-blue-lex-json.workspace = true
+serde_json.workspace = true
+proptest = "1"
+
+[lints]
+workspace = true

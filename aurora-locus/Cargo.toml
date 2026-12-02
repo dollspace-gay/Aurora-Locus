@@ -14,6 +14,7 @@ members = [
     "crates/locus-web",
     "crates/locus-mail",
     "crates/locus-conformance",
+    "crates/locus-umbrae",
 ]
 
 [workspace.package]
@@ -36,6 +37,15 @@ locus-sync = { path = "crates/locus-sync" }
 locus-http = { path = "crates/locus-http" }
 locus-web = { path = "crates/locus-web" }
 locus-mail = { path = "crates/locus-mail" }
+locus-umbrae = { path = "crates/locus-umbrae" }
+
+# Umbrae: the permissioned-data protocol primitives and Umbrae's lexicons
+# (MPL-2.0, used as published; never vendored and edited). Pinned exactly:
+# a patch release can change wire behaviour. They bring
+# their own DRISL, CID and the 0.13 curve crates; locus-umbrae bridges
+# them to proto-blue at strings and bytes.
+umbrae-core = "=0.10.16"
+umbrae-lexicons = "=0.10.16"
 
 # proto-blue. Pinned through [patch.crates-io] below, so every crate that
 # depends on proto-blue (kryphocron-lexicons included) shares one copy.
