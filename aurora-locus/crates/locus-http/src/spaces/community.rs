@@ -28,6 +28,8 @@ const NS: &str = "tools.umbrae.community.";
 /// The hidden profile reads, served alongside.
 const PROFILE: &str = "tools.umbrae.actor.getProfile";
 const PROFILE_BLOB: &str = "tools.umbrae.actor.getProfileBlob";
+/// Feed generators that name this app.
+const SKELETON: &str = "tools.umbrae.feed.getFeedSkeleton";
 /// The delegation handoff, served alongside.
 const HANDOFF: &str = "tools.umbrae.space.putDelegations";
 
@@ -146,6 +148,9 @@ async fn answer(
             return super::profile::get_profile_blob(s, caller, params(uri)?).await;
         }
         _ if lxm == PROFILE => super::profile::get_profile(s, caller, params(uri)?).await,
+        _ if lxm == SKELETON => {
+            super::community_posts::get_feed_skeleton(s, caller, params(uri)?).await
+        }
         "listRecords" => read::list_records(s, caller, params(uri)?).await,
         "getRecords" => super::community_posts::get_records(s, caller, uri).await,
         "getTimeline" => super::community_posts::get_timeline(s, caller, params(uri)?).await,
@@ -627,4 +632,5 @@ pub fn routes() -> axum::Router<Arc<AppState>> {
     r.route(&format!("/xrpc/{HANDOFF}"), post(handle))
         .route(&format!("/xrpc/{PROFILE}"), get(handle))
         .route(&format!("/xrpc/{PROFILE_BLOB}"), get(handle))
+        .route(&format!("/xrpc/{SKELETON}"), get(handle))
 }

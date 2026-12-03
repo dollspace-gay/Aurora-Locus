@@ -957,3 +957,71 @@ async fn indexed<'v>(s: &AppState, view: &'v View) -> XrpcResult<Index<'v>> {
     s.store.keep_roots(&view.skey, &ix.new_roots()).await?;
     Ok(ix)
 }
+
+// ---------------------------------------------------------------- feed generators
+
+#[derive(Deserialize)]
+pub(crate) struct SkeletonParams {
+    feed: String,
+    limit: Option<i64>,
+    cursor: Option<String>,
+}
+
+const SKELETON: &str = "tools.umbrae.feed.getFeedSkeleton";
+
+/// Whether a post's value embeds a video (alone, or with a record).
+fn has_video(value: &D) -> bool {
+    let D::Map(m) = value else { return false };
+    let Some(D::Map(embed)) = m.get("embed") else {
+        return false;
+    };
+    let is_video = |e: &std::collections::BTreeMap<String, D>| matches!(e.get("$type"), Some(D::Text(t)) if t == "app.bsky.embed.video");
+    is_video(embed) || matches!(embed.get("media"), Some(D::Map(media)) if is_video(media))
+}
+
+/// `tools.umbrae.feed.getFeedSkeleton` for a community's feed generator
+/// that names this app: the community's posts the viewer is shown, newest
+/// first (only video posts for a video generator).
+pub(crate) async fn get_feed_skeleton(
+    s: &AppState,
+    caller: &str,
+    p: SkeletonParams,
+) -> XrpcResult<Value> {
+    use locus_umbrae::umbrae_lexicons::FEED_GENERATOR;
+    let limit = uapp::page_limit(p.limit)
+        .ok_or_else(|| XrpcError::invalid_request("limit must be 1 to 100"))?;
+    let secret = cursor_secret(s).await?;
+    let after = open(&secret, caller, SKELETON, p.cursor.as_deref())?;
+    let unknown = || XrpcError::named("UnknownFeed", "Feed not found");
+    let feed = SpaceRecordUri::parse(&p.feed)
+        .ok()
+        .filter(|f| f.collection() == FEED_GENERATOR)
+        .ok_or_else(unknown)?;
+    let view = view_for(s, caller, &feed).await?.ok_or_else(unknown)?;
+    let ix = indexed(s, &view).await?;
+    let rec = *ix
+        .by_uri
+        .get(feed.to_string().as_str())
+        .ok_or_else(unknown)?;
+    let Ok(Some(Record::FeedGenerator(generator))) = validate_record(&rec.uri, &rec.value) else {
+        return Err(unknown());
+    };
+    let state = ix.state_of(&feed).ok_or_else(unknown)?;
+    if generator.service != super::app::service_ref(s)
+        || !ucom::generator_service_ok(&generator, state)
+        || !view.visible(&feed)
+    {
+        return Err(unknown());
+    }
+    let video_only =
+        generator.content_mode.as_deref() == Some("app.bsky.feed.defs#contentModeVideo");
+    let mut candidates = Vec::new();
+    for u in ix.posts.keys() {
+        let Some(r) = ix.by_uri.get(u) else { continue };
+        if !ix.shown(&r.uri) || (video_only && !has_video(&D::Map(r.value.clone()))) {
+            continue;
+        }
+        candidates.push((View::position(r), json!({ "post": r.uri_str })));
+    }
+    page(candidates, after, limit, &secret, caller, SKELETON, "feed")
+}

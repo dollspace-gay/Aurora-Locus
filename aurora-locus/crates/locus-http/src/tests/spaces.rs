@@ -2656,6 +2656,40 @@ async fn the_app_serves_community_posts() {
         json!({"$type": "tools.umbrae.private.getRecords#notFound", "uri": "nope"})
     );
 
+    // A feed generator naming this app: its skeleton is the posts the
+    // viewer is shown, newest first.
+    let (generator, _) = write(
+        0,
+        "tools.umbrae.feedGenerator",
+        None,
+        json!({"$type": "tools.umbrae.feedGenerator", "service": app, "displayName": "All",
+               "createdAt": "2026-12-02T00:00:30.000Z"}),
+    )
+    .await;
+    sync_all().await;
+    let (st, v, _) = app_call(
+        &h,
+        "tools.umbrae.feed.getFeedSkeleton",
+        &r_jwt,
+        &format!("?feed={}", q(&generator)),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["feed"], json!([{"post": reply}, {"post": p1}]), "{v}");
+    let (st, v, _) = app_call(
+        &h,
+        "tools.umbrae.feed.getFeedSkeleton",
+        &r_jwt,
+        &format!("?feed={}", q(&p1)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("UnknownFeed"))
+    );
+
     // The thread around the root: the reply under it, and the reply's
     // parent above it.
     let (st, v, _) = app_call(

@@ -134,6 +134,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   spaces handed to it, to viewers in an audience it can answer for (its
   communities' members, or everyone): the profile without its audience
   list (which only the owner gets), its current status, and their blobs.
+- The Umbrae app answers `tools.umbrae.feed.getFeedSkeleton` for its
+  communities' feed generators that name it: the community's posts the
+  viewer may see, newest first, or only its video posts for a video feed.
 
 ### Security
 
