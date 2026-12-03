@@ -1096,3 +1096,103 @@ pub(crate) async fn get_post_thread(
     }
     Ok(json!({ "thread": node }))
 }
+
+// ---------------------------------------------------------------- timeline
+
+#[derive(Deserialize)]
+pub(crate) struct TimelineParams {
+    limit: Option<i64>,
+    cursor: Option<String>,
+}
+
+const TIMELINE: &str = "tools.umbrae.private.getTimeline";
+
+/// `getTimeline`: posts and reposts by the private accounts that feed the
+/// caller (itself, and those it may see and follows), from every private
+/// space here, each shown by its own space's rules; a repost only with a
+/// subject the caller may see.
+pub(crate) async fn get_timeline(
+    s: &AppState,
+    caller: &str,
+    p: TimelineParams,
+) -> XrpcResult<Value> {
+    let limit = uapp::page_limit(p.limit)
+        .ok_or_else(|| XrpcError::invalid_request("limit must be 1 to 100"))?;
+    let secret = super::community_read::cursor_secret(s).await?;
+    let after = match &p.cursor {
+        Some(c) => Some(
+            uapp::open_cursor(&secret, caller, TIMELINE, c)
+                .ok_or_else(|| XrpcError::invalid_request("malformed cursor"))?,
+        ),
+        None => None,
+    };
+    let mut views = Vec::new();
+    for did in s.store.umbrae_private_accounts().await? {
+        if let Some(v) = PView::load(s, &did, caller).await? {
+            views.push(v);
+        }
+    }
+    let feeders: BTreeSet<String> = views
+        .iter()
+        .filter(|v| up::feeds(Some(caller), &v.o.did, v.o.rules.as_ref(), &v.i, &v.i))
+        .map(|v| v.o.did.clone())
+        .collect();
+    let by_space: HashMap<&SpaceRef, &PView> = views.iter().map(|v| (&v.o.space, v)).collect();
+    let mut candidates = Vec::new();
+    for v in &views {
+        for (u, m, _) in &v.o.records {
+            if !feeders.contains(u.author()) || v.read(u) != PrivateRead::Shown {
+                continue;
+            }
+            let ok = match typed(u, m) {
+                Some(PrivateRecord::Post(_)) => true,
+                // An owner's alias maps to its space first.
+                Some(PrivateRecord::Repost(r)) => {
+                    match up::current_subject(&v.o.space, &r.target, |x| v.held(x)) {
+                        Some(Target::Hidden(h)) => by_space.get(h.space()).is_some_and(|w| {
+                            w.held(&h) && w.post(&h).is_some() && w.read(&h) == PrivateRead::Shown
+                        }),
+                        Some(Target::Public(p)) => {
+                            match private_uri(&p)
+                                .ok()
+                                .and_then(|h| Some((by_space.get(h.space())?, h)))
+                            {
+                                Some((w, h)) if w.held(&h) => w.read(&h) == PrivateRead::Shown,
+                                _ => ViewContext::blocked(&v.i, caller, &p.did) != Tri::Yes,
+                            }
+                        }
+                        None => false,
+                    }
+                }
+                _ => false,
+            };
+            if !ok {
+                continue;
+            }
+            if let Some(r) = v.record(u) {
+                let pos = uapp::Position {
+                    sort_at_ms: v.sort_at(u),
+                    uri: u.to_string(),
+                };
+                let sort_at = up::datetime_ms(pos.sort_at_ms);
+                candidates.push((pos, json!({"record": r, "sortAt": sort_at})));
+            }
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    let page = uapp::fill_page(
+        candidates
+            .into_iter()
+            .filter(|(pos, _)| after.as_ref().is_none_or(|c| pos.is_after(c)))
+            .map(|(pos, v)| (pos, Some(v))),
+        limit,
+        usize::MAX,
+    );
+    let mut out = json!({ "items": page.items });
+    if let Some(next) = page.cursor
+        && let Some(c) = uapp::cursor_string(&secret, caller, TIMELINE, &next)
+    {
+        out["cursor"] = json!(c);
+    }
+    Ok(out)
+}

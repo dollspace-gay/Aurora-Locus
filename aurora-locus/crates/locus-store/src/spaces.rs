@@ -2782,3 +2782,14 @@ impl Store {
         tx.commit().await
     }
 }
+
+impl Store {
+    /// Every private account the Umbrae app serves.
+    pub async fn umbrae_private_accounts(&self) -> CoreResult<Vec<String>> {
+        on_pool!(
+            self,
+            "SELECT did FROM umbrae_private_account ORDER BY did",
+            |q, ex| sqlx::query_scalar(q).fetch_all(ex).await.map_err(db_err)
+        )
+    }
+}

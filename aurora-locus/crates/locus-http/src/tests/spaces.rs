@@ -3607,6 +3607,19 @@ async fn the_app_keeps_a_private_accounts_followers() {
         "{v}"
     );
 
+    // The follower's timeline has the owner's post; a stranger's doesn't.
+    let (st, v) = call("getTimeline", &f_jwt, String::new(), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let got: Vec<&Value> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["record"]["uri"])
+        .collect();
+    assert!(got.contains(&&json!(post)), "{v}");
+    let (_, v) = call("getTimeline", &x_jwt, String::new(), None).await;
+    assert_eq!(v["items"], json!([]), "{v}");
+
     // Unfollowing: the approval no longer counts, and the owner is told
     // which key to delete.
     let (st, v) = call("unfollow", &f_jwt, String::new(), Some(json!({"actor": o}))).await;

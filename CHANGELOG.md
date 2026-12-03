@@ -141,6 +141,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `listRecords`, `listInteractions`, `getPostThread`, `getBlob`): each
   record decided by the owner's rules for the viewer, with references it
   can't follow removed and block notices where only a block hides one.
+  `getTimeline` merges the posts and reposts of the private accounts that
+  feed the caller (itself, and those it may see and follows).
 - The Umbrae app answers `tools.umbrae.feed.getFeedSkeleton` for its
   communities' feed generators that name it: the community's posts the
   viewer may see, newest first, or only its video posts for a video feed.

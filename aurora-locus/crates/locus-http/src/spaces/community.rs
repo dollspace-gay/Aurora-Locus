@@ -39,6 +39,7 @@ const PRIVATE_QUERIES: &[&str] = &[
     "listInteractions",
     "getPostThread",
     "getBlob",
+    "getTimeline",
 ];
 const PRIVATE_PROCEDURES: &[&str] = &[
     "register",
@@ -187,6 +188,7 @@ async fn answer(
                 "listRecords" => pv::list_records(s, caller, params(uri)?).await,
                 "listInteractions" => pv::list_interactions(s, caller, params(uri)?).await,
                 "getPostThread" => pv::get_post_thread(s, caller, params(uri)?).await,
+                "getTimeline" => pv::get_timeline(s, caller, params(uri)?).await,
                 "getBlob" => return pv::get_blob(s, caller, params(uri)?).await,
                 _ => Err(XrpcError::new(
                     StatusCode::NOT_IMPLEMENTED,
