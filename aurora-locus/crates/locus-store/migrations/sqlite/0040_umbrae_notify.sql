@@ -40,3 +40,17 @@ CREATE TABLE umbrae_post_level (
     at          INTEGER NOT NULL,
     expires_at  INTEGER NOT NULL
 ) STRICT;
+
+-- What the app knows of the postgates of public posts by accounts
+-- elsewhere that its communities quote: none, disabled or unknown. Read
+-- from the author's PDS on the app's own schedule (next_at, ms), never at
+-- the moment a hidden quote arrives or is read.
+CREATE TABLE umbrae_public_postgate (
+    uri         TEXT PRIMARY KEY NOT NULL,
+    did         TEXT NOT NULL,
+    rkey        TEXT NOT NULL,
+    state       TEXT NOT NULL CHECK (state IN ('none', 'disabled', 'unknown')),
+    next_at     INTEGER NOT NULL,
+    fetched_at  INTEGER
+) STRICT;
+CREATE INDEX umbrae_public_postgate_next ON umbrae_public_postgate (next_at);

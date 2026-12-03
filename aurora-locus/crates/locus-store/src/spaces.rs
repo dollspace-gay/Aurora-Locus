@@ -2864,3 +2864,87 @@ impl Store {
         Ok(rows.into_iter().map(Community::from).collect())
     }
 }
+
+impl Store {
+    /// What the app knows of a remote public post's postgate: its state,
+    /// or `None` when it hasn't asked yet.
+    pub async fn public_postgate(&self, uri: &str) -> CoreResult<Option<String>> {
+        on_pool!(
+            self,
+            "SELECT state FROM umbrae_public_postgate WHERE uri = $1",
+            |q, ex| sqlx::query_scalar(q)
+                .bind(uri)
+                .fetch_optional(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Notes that the app wants a remote public post's postgate, to be read
+    /// at `next_at` (ms); unknown until then.
+    pub async fn want_public_postgate(
+        &self,
+        uri: &str,
+        did: &str,
+        rkey: &str,
+        next_at: i64,
+    ) -> CoreResult<()> {
+        on_pool!(
+            self,
+            "INSERT INTO umbrae_public_postgate (uri, did, rkey, state, next_at) \
+             VALUES ($1, $2, $3, 'unknown', $4) ON CONFLICT (uri) DO NOTHING",
+            |q, ex| sqlx::query(q)
+                .bind(uri)
+                .bind(did)
+                .bind(rkey)
+                .bind(next_at)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// The postgates due a read at `now` (ms): (uri, did, rkey).
+    pub async fn due_public_postgates(
+        &self,
+        now: i64,
+        limit: i64,
+    ) -> CoreResult<Vec<(String, String, String)>> {
+        on_pool!(
+            self,
+            "SELECT uri, did, rkey FROM umbrae_public_postgate WHERE next_at <= $1 \
+             ORDER BY next_at LIMIT $2",
+            |q, ex| sqlx::query_as(q)
+                .bind(now)
+                .bind(limit)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Keeps what a read found, and when to read again (ms).
+    pub async fn set_public_postgate(
+        &self,
+        uri: &str,
+        state: &str,
+        next_at: i64,
+    ) -> CoreResult<()> {
+        on_pool!(
+            self,
+            format!(
+                "UPDATE umbrae_public_postgate SET state = $2, next_at = $3, \
+                 fetched_at = {PG_NOW_MS} WHERE uri = $1"
+            ),
+            |q, ex| sqlx::query(q)
+                .bind(uri)
+                .bind(state)
+                .bind(next_at)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+}

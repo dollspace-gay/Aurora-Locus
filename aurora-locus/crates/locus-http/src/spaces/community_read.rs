@@ -328,7 +328,23 @@ impl View {
 /// repo here; unknown for an account elsewhere.
 async fn public_postgate(s: &AppState, did: &str, rkey: &str) -> XrpcResult<uapp::PublicPostgate> {
     if s.store.account_by_did(did).await?.is_none() {
-        return Ok(uapp::PublicPostgate::Unknown);
+        // Elsewhere: only what the app has already read, on its own
+        // schedule. A post it hasn't read yet is noted for the refresh job
+        // and is unknown (detached) meanwhile, so no fetch lines up with a
+        // hidden quote or read.
+        let uri = format!("at://{did}/app.bsky.feed.post/{rkey}");
+        return Ok(match s.store.public_postgate(&uri).await?.as_deref() {
+            Some("none") => uapp::PublicPostgate::None,
+            Some("disabled") => uapp::PublicPostgate::Disabled,
+            Some(_) => uapp::PublicPostgate::Unknown,
+            None => {
+                let delay = 300_000 + (rand::random::<u64>() % 3_300_000) as i64;
+                s.store
+                    .want_public_postgate(&uri, did, rkey, locus_core::time::now_ms() + delay)
+                    .await?;
+                uapp::PublicPostgate::Unknown
+            }
+        });
     }
     let Some((cid, _)) = s
         .store
@@ -353,6 +369,84 @@ async fn public_postgate(s: &AppState, did: &str, rkey: &str) -> XrpcResult<uapp
     } else {
         uapp::PublicPostgate::None
     })
+}
+
+/// A postgate's rules: whether they turn quoting off.
+fn disables(value: &D) -> bool {
+    matches!(value, D::Map(m) if matches!(m.get("embeddingRules"), Some(D::Array(rules)) if rules.iter().any(|r| {
+        matches!(r, D::Map(r) if matches!(r.get("$type"), Some(D::Text(t)) if t == "app.bsky.feed.postgate#disableRule"))
+    })))
+}
+
+/// The postgate of a public post by an account elsewhere, read from its
+/// PDS (`com.atproto.repo.getRecord`): none where the PDS says there's no
+/// such record, unknown where it can't be read.
+async fn remote_postgate(s: &AppState, did: &str, rkey: &str) -> uapp::PublicPostgate {
+    remote_postgate_read(s, did, rkey).await
+}
+
+/// One pass of the postgate refresh: reads the postgates that are due
+/// from their authors' PDSes, and schedules the next read about six hours
+/// on, jittered. Returns how many it read.
+pub(crate) async fn refresh_public_postgates(s: &AppState) -> usize {
+    let now = locus_core::time::now_ms();
+    let Ok(due) = s.store.due_public_postgates(now, 20).await else {
+        return 0;
+    };
+    let n = due.len();
+    for (uri, did, rkey) in due {
+        let state = match remote_postgate(s, &did, &rkey).await {
+            uapp::PublicPostgate::None => "none",
+            uapp::PublicPostgate::Disabled => "disabled",
+            _ => "unknown",
+        };
+        let next = now + 6 * 3_600_000 + (rand::random::<u64>() % 3_600_000) as i64;
+        let _ = s.store.set_public_postgate(&uri, state, next).await;
+    }
+    n
+}
+
+async fn remote_postgate_read(s: &AppState, did: &str, rkey: &str) -> uapp::PublicPostgate {
+    let Ok(Some(doc)) = s.resolve_did_doc(did, false).await else {
+        return uapp::PublicPostgate::Unknown;
+    };
+    let Some(pds) = proto_blue_common::get_pds_endpoint(&doc) else {
+        return uapp::PublicPostgate::Unknown;
+    };
+    let Ok(client) = crate::pipethrough::client(s, true) else {
+        return uapp::PublicPostgate::Unknown;
+    };
+    let res = client
+        .get(format!(
+            "{}/xrpc/com.atproto.repo.getRecord",
+            pds.trim_end_matches('/')
+        ))
+        .query(&[
+            ("repo", did),
+            ("collection", "app.bsky.feed.postgate"),
+            ("rkey", rkey),
+        ])
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await;
+    let Ok(res) = res else {
+        return uapp::PublicPostgate::Unknown;
+    };
+    let status = res.status();
+    let Ok(v) = res.json::<Value>().await else {
+        return uapp::PublicPostgate::Unknown;
+    };
+    if status.is_success() {
+        if disables(&locus_umbrae::drisl_from_json(&v["value"])) {
+            uapp::PublicPostgate::Disabled
+        } else {
+            uapp::PublicPostgate::None
+        }
+    } else if v["error"] == "RecordNotFound" {
+        uapp::PublicPostgate::None
+    } else {
+        uapp::PublicPostgate::Unknown
+    }
 }
 
 /// The community `key` names, as `caller` may read it: missing, or

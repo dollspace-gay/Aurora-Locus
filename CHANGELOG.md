@@ -132,6 +132,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   As a private account's serving app it takes the owner's profile and
   block spaces too, and shows the profile to its private audience: whoever
   passes the owner's rules.
+- A community quote of a public post stays attached, and notifies its
+  author, unless the post's postgate turns quoting off. For an author on
+  another PDS, the app reads the postgate from that PDS on its own
+  schedule (first within an hour, then about every six hours), never at
+  the moment a quote is written or read, and counts it as detached until
+  then.
 - The Umbrae app serves `tools.umbrae.notification.*` for its communities:
   likes, reposts, replies (to the parent's and derived root's authors),
   quotes, mentions and new posts (for members whose level covers

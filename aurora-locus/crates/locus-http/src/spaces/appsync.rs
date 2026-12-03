@@ -583,6 +583,7 @@ pub async fn pass(s: &Arc<AppState>) -> usize {
     if !app::enabled(s) {
         return 0;
     }
+    super::community_read::refresh_public_postgates(s).await;
     let now = now_ms();
     let Ok(rows) = s
         .store
