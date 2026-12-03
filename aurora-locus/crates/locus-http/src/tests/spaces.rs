@@ -3118,3 +3118,225 @@ async fn the_communitys_labeler_labels_and_takes_down_posts() {
         "{v}"
     );
 }
+
+/// Notifications at the community app: membership rows (a join request to
+/// the moderator, an invitation and its outcome, an approval) and record
+/// ones (a reply and a like to the post's author, a new post to a
+/// subscriber); seenAt marks them read.
+#[tokio::test]
+async fn the_app_notifies_community_members() {
+    let h = harness(false).await;
+    h.state
+        .settings
+        .set("umbrae.app", json!(true), "test")
+        .await
+        .unwrap();
+    let (_, metadata) = h
+        .call("GET", "/umbrae/client-metadata.json", None, None)
+        .await;
+    let (_, jwks) = h.call("GET", "/umbrae/jwks.json", None, None).await;
+    let client_id = crate::spaces::app::client_id(&h.state);
+    h.state.oauth_clients.seed(&client_id, metadata.clone());
+    h.state
+        .oauth_clients
+        .seed(metadata["jwks_uri"].as_str().unwrap(), jwks);
+    let app = crate::spaces::app::service_ref(&h.state);
+    let community = club("club", "request", true, &app);
+    let skey = community.skey.clone();
+    h.state.store.put_community(&community).await.unwrap();
+    let (m, m_jwt) = account(&h, "notemod").await;
+    let (a, a_jwt) = account(&h, "notewriter").await;
+    let (i, i_jwt) = account(&h, "noteinvitee").await;
+    let (q, q_jwt) = account(&h, "noterequester").await;
+    h.state
+        .store
+        .put_community_member("club", &m, "writer", true)
+        .await
+        .unwrap();
+    h.state
+        .store
+        .put_community_member("club", &a, "writer", false)
+        .await
+        .unwrap();
+    let call = |lxm: &str, jwt: &str, query: String, body: Option<Value>| {
+        let (h, lxm, jwt) = (&h, lxm.to_owned(), jwt.to_owned());
+        async move {
+            let (st, v, _) = app_call(h, &lxm, &jwt, &query, body).await;
+            assert_eq!(st, StatusCode::OK, "{lxm}: {v}");
+            v
+        }
+    };
+    let notes = |jwt: &str| {
+        let call = &call;
+        let jwt = jwt.to_owned();
+        async move {
+            call(
+                "tools.umbrae.notification.listNotifications",
+                &jwt,
+                String::new(),
+                None,
+            )
+            .await
+        }
+    };
+    let reasons = |v: &Value| -> Vec<String> {
+        v["notifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["reason"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Membership rows.
+    call(
+        "tools.umbrae.community.join",
+        &q_jwt,
+        String::new(),
+        Some(json!({"key": "club"})),
+    )
+    .await;
+    let v = notes(&m_jwt).await;
+    assert_eq!(reasons(&v), ["join-request"], "{v}");
+    assert_eq!(v["notifications"][0]["author"]["did"], json!(q));
+    call(
+        "tools.umbrae.community.invite",
+        &m_jwt,
+        String::new(),
+        Some(json!({"key": "club", "did": i, "nameInviter": true})),
+    )
+    .await;
+    let v = notes(&i_jwt).await;
+    assert_eq!(reasons(&v), ["invite"], "{v}");
+    assert_eq!(v["notifications"][0]["author"]["did"], json!(m));
+    assert!(
+        v["notifications"][0].get("inviteState").is_none(),
+        "pending: {v}"
+    );
+    call(
+        "tools.umbrae.community.join",
+        &i_jwt,
+        String::new(),
+        Some(json!({"key": "club"})),
+    )
+    .await;
+    let v = notes(&i_jwt).await;
+    assert_eq!(v["notifications"][0]["inviteState"], "joined", "{v}");
+    call(
+        "tools.umbrae.community.decide",
+        &m_jwt,
+        String::new(),
+        Some(json!({"key": "club", "did": q, "accept": true})),
+    )
+    .await;
+    let v = notes(&q_jwt).await;
+    assert_eq!(reasons(&v), ["join-approved"], "{v}");
+    let v = notes(&m_jwt).await;
+    assert!(reasons(&v).is_empty(), "the request was answered: {v}");
+
+    // Record notifications.
+    let mut spaces = Vec::new();
+    for (did, jwt) in [(&a, &a_jwt), (&m, &m_jwt)] {
+        let (st, v) = h
+            .post(
+                "com.atproto.space.createSpace",
+                Some(jwt),
+                json!({"spaceType": "tools.umbrae.space", "skey": skey, "policy": {
+                    "$type": "com.atproto.managedspace.policy", "managingApp": app, "publishPolicy": true}}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        spaces.push((
+            did.clone(),
+            jwt.clone(),
+            v["space"].as_str().unwrap().to_owned(),
+        ));
+    }
+    let write = |i: usize, collection: &str, record: Value| {
+        let (did, jwt, space) = spaces[i].clone();
+        let body = json!({"space": space, "repo": did, "collection": collection, "record": record});
+        let h = &h;
+        async move {
+            let (st, v) = h
+                .post("com.atproto.space.createRecord", Some(&jwt), body)
+                .await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+            json!({"uri": v["uri"], "cid": v["cid"]})
+        }
+    };
+    let sync_all = || {
+        let (h, spaces) = (&h, spaces.clone());
+        async move {
+            for (_, jwt, space) in spaces {
+                let _ = app_call(
+                    h,
+                    "tools.umbrae.community.registerSpace",
+                    &jwt,
+                    "",
+                    Some(json!({"key": "club"})),
+                )
+                .await;
+                let space = locus_umbrae::umbrae_core::SpaceRef::parse(&space).unwrap();
+                crate::spaces::appsync::sync(&h.state, &space, false)
+                    .await
+                    .unwrap();
+            }
+        }
+    };
+    let post = write(0, "tools.umbrae.post",
+        json!({"$type": "tools.umbrae.post", "text": "hi", "createdAt": "2026-12-02T00:00:00.000Z"})).await;
+    write(
+        1,
+        "tools.umbrae.post",
+        json!({"$type": "tools.umbrae.post", "text": "hello",
+        "createdAt": "2026-12-02T00:01:00.000Z", "reply": {"root": post, "parent": post}}),
+    )
+    .await;
+    write(1, "tools.umbrae.like",
+        json!({"$type": "tools.umbrae.like", "subject": post, "createdAt": "2026-12-02T00:02:00.000Z"})).await;
+    sync_all().await;
+    let v = notes(&a_jwt).await;
+    let mut got = reasons(&v);
+    got.sort();
+    assert_eq!(got, ["like", "reply"], "{v}");
+    assert_eq!(v["notifications"][0]["reasonSubject"], post["uri"]);
+    assert_eq!(v["notifications"][0]["isRead"], false);
+    let v = call(
+        "tools.umbrae.notification.getUnreadCount",
+        &a_jwt,
+        String::new(),
+        None,
+    )
+    .await;
+    assert_eq!(v["count"], 2, "{v}");
+    call(
+        "tools.umbrae.notification.updateSeen",
+        &a_jwt,
+        String::new(),
+        Some(json!({"seenAt": "2099-01-01T00:00:00.000Z"})),
+    )
+    .await;
+    let v = call(
+        "tools.umbrae.notification.getUnreadCount",
+        &a_jwt,
+        String::new(),
+        None,
+    )
+    .await;
+    assert_eq!(v["count"], 0, "{v}");
+
+    // A subscriber to new posts hears of one written after it subscribed.
+    let v = call(
+        "tools.umbrae.notification.putPreferences",
+        &m_jwt,
+        String::new(),
+        Some(json!({"newPosts": "all"})),
+    )
+    .await;
+    assert!(v["callAgainBy"].is_string());
+    write(0, "tools.umbrae.post",
+        json!({"$type": "tools.umbrae.post", "text": "news", "createdAt": "2099-01-01T00:00:00.000Z"})).await;
+    sync_all().await;
+    let v = notes(&m_jwt).await;
+    assert!(reasons(&v).contains(&"subscribed-post".to_owned()), "{v}");
+}

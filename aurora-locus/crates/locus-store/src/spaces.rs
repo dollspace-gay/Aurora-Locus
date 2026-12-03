@@ -2392,3 +2392,168 @@ impl Tx {
         )
     }
 }
+
+// ---------------------------------------------------------------- the Umbrae app's notifications
+
+/// An invitation as it stands: (community key, role, invited_by, state,
+/// at, updated_at).
+pub type InviteNotice = (String, String, Option<String>, String, i64, Option<i64>);
+
+impl Store {
+    /// The caller's seenAt (ms), if stored.
+    pub async fn umbrae_seen(&self, did: &str) -> CoreResult<Option<i64>> {
+        on_pool!(
+            self,
+            "SELECT seen_at FROM umbrae_seen WHERE did = $1",
+            |q, ex| sqlx::query_scalar(q)
+                .bind(did)
+                .fetch_optional(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Moves the caller's seenAt forward to `at` (ms); never back.
+    pub async fn set_umbrae_seen(&self, did: &str, at: i64) -> CoreResult<()> {
+        on_pool!(
+            self,
+            "INSERT INTO umbrae_seen (did, seen_at) VALUES ($1, $2) ON CONFLICT (did) DO UPDATE \
+             SET seen_at = CASE WHEN excluded.seen_at > umbrae_seen.seen_at \
+             THEN excluded.seen_at ELSE umbrae_seen.seen_at END",
+            |q, ex| sqlx::query(q)
+                .bind(did)
+                .bind(at)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// Notes a new invitation (replacing any earlier one).
+    pub async fn put_invite_notice(
+        &self,
+        key: &str,
+        did: &str,
+        role: &str,
+        invited_by: Option<&str>,
+    ) -> CoreResult<()> {
+        on_pool!(
+            self,
+            format!(
+                "INSERT INTO umbrae_invite_notice (key, did, role, invited_by, state, at, updated_at) \
+                 VALUES ($1, $2, $3, $4, 'pending', {PG_NOW_MS}, NULL) ON CONFLICT (key, did) DO UPDATE \
+                 SET role = excluded.role, invited_by = excluded.invited_by, state = 'pending', \
+                 at = excluded.at, updated_at = NULL"
+            ),
+            |q, ex| sqlx::query(q)
+                .bind(key)
+                .bind(did)
+                .bind(role)
+                .bind(invited_by)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// Where a pending invitation now stands: joined, declined or withdrawn.
+    pub async fn settle_invite_notice(&self, key: &str, did: &str, state: &str) -> CoreResult<()> {
+        on_pool!(
+            self,
+            format!(
+                "UPDATE umbrae_invite_notice SET state = $3, updated_at = {PG_NOW_MS} \
+                 WHERE key = $1 AND did = $2 AND state = 'pending'"
+            ),
+            |q, ex| sqlx::query(q)
+                .bind(key)
+                .bind(did)
+                .bind(state)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// The invitations an account has had.
+    pub async fn invite_notices(&self, did: &str) -> CoreResult<Vec<InviteNotice>> {
+        on_pool!(
+            self,
+            "SELECT key, role, invited_by, state, at, updated_at FROM umbrae_invite_notice \
+             WHERE did = $1",
+            |q, ex| sqlx::query_as(q)
+                .bind(did)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Notes that a moderator accepted an account's request.
+    pub async fn put_approval_notice(&self, key: &str, did: &str) -> CoreResult<()> {
+        on_pool!(
+            self,
+            format!(
+                "INSERT INTO umbrae_approval_notice (key, did, at) VALUES ($1, $2, {PG_NOW_MS}) \
+                 ON CONFLICT (key, did) DO UPDATE SET at = excluded.at"
+            ),
+            |q, ex| sqlx::query(q)
+                .bind(key)
+                .bind(did)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// The approvals an account has had: (community key, at).
+    pub async fn approval_notices(&self, did: &str) -> CoreResult<Vec<(String, i64)>> {
+        on_pool!(
+            self,
+            "SELECT key, at FROM umbrae_approval_notice WHERE did = $1",
+            |q, ex| sqlx::query_as(q)
+                .bind(did)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Keeps a caller's new-post level until `expires_at` (ms).
+    pub async fn put_post_level(&self, did: &str, level: &str, expires_at: i64) -> CoreResult<()> {
+        on_pool!(
+            self,
+            format!(
+                "INSERT INTO umbrae_post_level (did, level, at, expires_at) \
+                 VALUES ($1, $2, {PG_NOW_MS}, $3) ON CONFLICT (did) DO UPDATE SET \
+                 level = excluded.level, at = excluded.at, expires_at = excluded.expires_at"
+            ),
+            |q, ex| sqlx::query(q)
+                .bind(did)
+                .bind(level)
+                .bind(expires_at)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// A caller's new-post level, if one is current at `now` (ms): (level,
+    /// received at).
+    pub async fn post_level(&self, did: &str, now: i64) -> CoreResult<Option<(String, i64)>> {
+        on_pool!(
+            self,
+            "SELECT level, at FROM umbrae_post_level WHERE did = $1 AND expires_at > $2",
+            |q, ex| sqlx::query_as(q)
+                .bind(did)
+                .bind(now)
+                .fetch_optional(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+}

@@ -1077,3 +1077,137 @@ pub(crate) async fn get_feed_skeleton(
     }
     page(candidates, after, limit, &secret, caller, SKELETON, "feed")
 }
+
+// ---------------------------------------------------------------- notifications
+
+/// A record-based notification for the viewer.
+pub(crate) struct Notice<'v> {
+    pub rec: &'v Rec,
+    pub reason: &'static str,
+    /// The viewer's own record acted on, never a root a record merely
+    /// claims.
+    pub subject: Option<String>,
+    /// The notifying record's value as the viewer is served it.
+    pub value: Value,
+}
+
+impl<'v> Index<'v> {
+    /// The viewer's record-based notifications in this community, by the
+    /// `umbrae` crate's rules (`space_notify_targets`,
+    /// `record_notification_shown`, `new_post_shown`) and the app's gates:
+    /// a reply a gate refuses or hides notifies nobody, and a quote its
+    /// subject's postgate disables or detaches gives no `quote`. `level`
+    /// is the viewer's new-post level and when it took effect (ms).
+    pub fn notices(
+        &self,
+        level: locus_umbrae::umbrae::notify::NewPosts,
+        level_at: i64,
+    ) -> Vec<Notice<'v>> {
+        use locus_umbrae::umbrae::notification::{record_notification_shown, space_notify_targets};
+        use locus_umbrae::umbrae::private::NotifyReason;
+        let me = self.view.viewer.as_str();
+        let mut out = Vec::new();
+        for rec in &self.view.records {
+            let c = rec.uri.collection();
+            if ![POST, LIKE, REPOST].contains(&c) || rec.uri.author() == me {
+                continue;
+            }
+            let Some(state) = self.state_of(&rec.uri) else {
+                continue;
+            };
+            let is_post = c == POST;
+            if is_post && !self.shown(&rec.uri) {
+                continue;
+            }
+            let root = is_post.then(|| self.root_of(&rec.uri_str));
+            let target = space_notify_targets(&rec.uri, &rec.value, root.as_deref())
+                .into_iter()
+                .find(|t| t.recipient == me);
+            let served = |root: Option<&str>| self.view.served(rec, root);
+            match target {
+                Some(t) => {
+                    let (subject_shown, subject) = match &t.reason_subject {
+                        Some(Target::Hidden(u)) => {
+                            let shown = if u.collection() == POST {
+                                self.shown(u)
+                            } else {
+                                self.view.visible(u)
+                            };
+                            (shown, Some(u.to_string()))
+                        }
+                        // A public subject's postgate isn't known here, so a
+                        // quote of it is taken as detached.
+                        Some(Target::Public(p)) => {
+                            (t.reason != NotifyReason::Quote, Some(p.to_string()))
+                        }
+                        None => (true, None),
+                    };
+                    if t.reason == NotifyReason::Quote
+                        && let Some(Target::Hidden(q)) = &t.reason_subject
+                        && self.postgates.get(&q.to_string()).is_some_and(|g| {
+                            g.disable_quotes || g.detached_embedding_uris.contains(&rec.uri)
+                        })
+                    {
+                        continue;
+                    }
+                    if !record_notification_shown(
+                        me,
+                        &rec.uri,
+                        state,
+                        &self.view.ctx,
+                        subject_shown,
+                    ) {
+                        continue;
+                    }
+                    let subject = if t.reason == NotifyReason::Mention {
+                        None
+                    } else {
+                        subject
+                    };
+                    if let Some(value) = served(root.as_deref()) {
+                        out.push(Notice {
+                            rec,
+                            reason: t.reason.as_str(),
+                            subject,
+                            value,
+                        });
+                    }
+                }
+                None if is_post => {
+                    let Some(post) = self.posts.get(rec.uri_str.as_str()) else {
+                        continue;
+                    };
+                    if View::position(rec).sort_at_ms < level_at
+                        || !locus_umbrae::umbrae::notify::new_post_shown(
+                            me,
+                            &rec.uri,
+                            post,
+                            state,
+                            &self.view.ctx,
+                            level,
+                            false,
+                        )
+                    {
+                        continue;
+                    }
+                    if let Some(value) = served(root.as_deref()) {
+                        out.push(Notice {
+                            rec,
+                            reason: NotifyReason::SubscribedPost.as_str(),
+                            subject: None,
+                            value,
+                        });
+                    }
+                }
+                None => {}
+            }
+        }
+        out
+    }
+}
+
+/// An index of a community, its posts' derived roots kept (for the
+/// notification surface).
+pub(crate) async fn index_of<'v>(s: &AppState, view: &'v View) -> XrpcResult<Index<'v>> {
+    indexed(s, view).await
+}

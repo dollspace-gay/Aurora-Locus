@@ -122,6 +122,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   spaces handed to it, to viewers in an audience it can answer for (its
   communities' members, or everyone): the profile without its audience
   list (which only the owner gets), its current status, and their blobs.
+- The Umbrae app serves `tools.umbrae.notification.*` for its communities:
+  likes, reposts, replies (to the parent's and derived root's authors),
+  quotes, mentions and new posts (for members whose level covers
+  communities), decided live by the same rules as the reads, with gates
+  applied; join requests to moderators, invitations with where they
+  stand, and approvals. `updateSeen` moves a member's seenAt forward, and
+  `putPreferences` keeps its new-post level for 7 days.
 - The Umbrae app answers `tools.umbrae.feed.getFeedSkeleton` for its
   communities' feed generators that name it: the community's posts the
   viewer may see, newest first, or only its video posts for a video feed.

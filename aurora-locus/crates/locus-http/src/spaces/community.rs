@@ -28,6 +28,11 @@ const NS: &str = "tools.umbrae.community.";
 /// The hidden profile reads, served alongside.
 const PROFILE: &str = "tools.umbrae.actor.getProfile";
 const PROFILE_BLOB: &str = "tools.umbrae.actor.getProfileBlob";
+/// Notifications, served alongside.
+const NOTIFY_LIST: &str = "tools.umbrae.notification.listNotifications";
+const NOTIFY_UNREAD: &str = "tools.umbrae.notification.getUnreadCount";
+const NOTIFY_SEEN: &str = "tools.umbrae.notification.updateSeen";
+const NOTIFY_PREFS: &str = "tools.umbrae.notification.putPreferences";
 /// Feed generators that name this app.
 const SKELETON: &str = "tools.umbrae.feed.getFeedSkeleton";
 /// The delegation handoff, served alongside.
@@ -148,6 +153,14 @@ async fn answer(
             return super::profile::get_profile_blob(s, caller, params(uri)?).await;
         }
         _ if lxm == PROFILE => super::profile::get_profile(s, caller, params(uri)?).await,
+        _ if lxm == NOTIFY_LIST => {
+            super::notifications::list_notifications(s, caller, uri, params(uri)?).await
+        }
+        _ if lxm == NOTIFY_UNREAD => super::notifications::get_unread_count(s, caller).await,
+        _ if lxm == NOTIFY_SEEN => super::notifications::update_seen(s, caller, input(body)?).await,
+        _ if lxm == NOTIFY_PREFS => {
+            super::notifications::put_preferences(s, caller, input(body)?).await
+        }
         _ if lxm == SKELETON => {
             super::community_posts::get_feed_skeleton(s, caller, params(uri)?).await
         }
@@ -415,6 +428,9 @@ async fn join(s: &AppState, caller: &str, p: KeyParam) -> XrpcResult<Value> {
             s.store
                 .set_community_standing(&c.key, caller, "member", role, false, None)
                 .await?;
+            s.store
+                .settle_invite_notice(&c.key, caller, "joined")
+                .await?;
             "member"
         }
         None => match c.join_mode.as_str() {
@@ -455,6 +471,11 @@ async fn leave(s: &AppState, caller: &str, p: KeyParam) -> XrpcResult<Value> {
         && st.state != "removed"
     {
         s.store.remove_community_member(&c.key, caller).await?;
+        if st.state == "invited" {
+            s.store
+                .settle_invite_notice(&c.key, caller, "declined")
+                .await?;
+        }
         super::handoff::after_departure(s, caller).await?;
     }
     Ok(json!({}))
@@ -485,6 +506,7 @@ async fn decide(s: &AppState, caller: &str, p: DecideInput) -> XrpcResult<Value>
         s.store
             .set_community_standing(&c.key, &p.did, "member", &c.default_role, false, None)
             .await?;
+        s.store.put_approval_notice(&c.key, &p.did).await?;
         Ok(json!({"state": "member"}))
     } else {
         s.store.remove_community_member(&c.key, &p.did).await?;
@@ -514,6 +536,7 @@ async fn invite(s: &AppState, caller: &str, p: InviteInput) -> XrpcResult<Value>
             s.store
                 .set_community_standing(&c.key, &p.did, "member", role, false, None)
                 .await?;
+            s.store.put_approval_notice(&c.key, &p.did).await?;
             "member"
         }
         _ => {
@@ -521,6 +544,7 @@ async fn invite(s: &AppState, caller: &str, p: InviteInput) -> XrpcResult<Value>
             s.store
                 .set_community_standing(&c.key, &p.did, "invited", role, false, by)
                 .await?;
+            s.store.put_invite_notice(&c.key, &p.did, role, by).await?;
             "invited"
         }
     };
@@ -563,6 +587,9 @@ async fn cancel_invitation(s: &AppState, caller: &str, p: TargetInput) -> XrpcRe
         ));
     }
     s.store.remove_community_member(&c.key, &p.did).await?;
+    s.store
+        .settle_invite_notice(&c.key, &p.did, "withdrawn")
+        .await?;
     Ok(json!({}))
 }
 
@@ -633,4 +660,8 @@ pub fn routes() -> axum::Router<Arc<AppState>> {
         .route(&format!("/xrpc/{PROFILE}"), get(handle))
         .route(&format!("/xrpc/{PROFILE_BLOB}"), get(handle))
         .route(&format!("/xrpc/{SKELETON}"), get(handle))
+        .route(&format!("/xrpc/{NOTIFY_LIST}"), get(handle))
+        .route(&format!("/xrpc/{NOTIFY_UNREAD}"), get(handle))
+        .route(&format!("/xrpc/{NOTIFY_SEEN}"), post(handle))
+        .route(&format!("/xrpc/{NOTIFY_PREFS}"), post(handle))
 }
