@@ -51,3 +51,13 @@ CREATE TABLE umbrae_synced_record (
     PRIMARY KEY (space, repo, collection, rkey)
 ) STRICT;
 CREATE INDEX umbrae_synced_record_collection ON umbrae_synced_record (space, collection);
+
+-- Each community post's derived root (its parent's, up the chain the app
+-- held), kept after the post goes, so a reply under a deleted parent stays
+-- under its real root's gate. skey: the community spaces' key.
+CREATE TABLE umbrae_post_root (
+    uri   TEXT PRIMARY KEY NOT NULL,
+    skey  TEXT NOT NULL,
+    root  TEXT NOT NULL
+) STRICT;
+CREATE INDEX umbrae_post_root_skey ON umbrae_post_root (skey);

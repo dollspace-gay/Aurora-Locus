@@ -126,7 +126,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `getPostThread` serves a post with its ancestors and replies, keeping a
   thread's shape with placeholders, and `listInteractions` a post's
   replies, quotes, likes and reposts, with block notices for replies and
-  quotes only a block hides.
+  quotes only a block hides. The app keeps each post's derived root after
+  the post goes, so a reply under a deleted parent stays under its real
+  root's gate.
 
 ### Security
 

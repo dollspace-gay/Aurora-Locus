@@ -148,9 +148,24 @@ impl<'v> Index<'v> {
                     }
                     at = parent;
                 }
-                _ => return uapp::derive_root(&at, Some(&claimed), None),
+                // A parent the app no longer holds: its kept root, else the
+                // root the post names.
+                Some(parent) => {
+                    let kept = self.view.kept_roots.get(&parent.to_string());
+                    return uapp::derive_root(&at, Some(&claimed), kept.map(String::as_str));
+                }
+                None => return uapp::derive_root(&at, Some(&claimed), None),
             }
         }
+    }
+
+    /// The derived roots that differ from what's kept, to keep.
+    fn new_roots(&self) -> Vec<(String, String)> {
+        self.roots
+            .iter()
+            .filter(|(u, r)| self.view.kept_roots.get(**u) != Some(*r))
+            .map(|(u, r)| ((*u).to_owned(), r.clone()))
+            .collect()
     }
 
     fn root_of(&self, uri: &str) -> String {
@@ -491,6 +506,9 @@ pub(crate) async fn get_records(
             .and_then(|v| Index::new(v).get_record(&uri));
         out.push(item.unwrap_or(not_found));
     }
+    for view in views.values().flatten() {
+        indexed(s, view).await?;
+    }
     Ok(json!({ "records": out }))
 }
 
@@ -539,7 +557,7 @@ pub(crate) async fn get_timeline(
     }
     let mut candidates = Vec::new();
     for v in &views {
-        candidates.extend(Index::new(v).timeline(p.actor.as_deref()));
+        candidates.extend(indexed(s, v).await?.timeline(p.actor.as_deref()));
     }
     page(candidates, after, limit, &secret, caller, TIMELINE, "items")
 }
@@ -574,7 +592,7 @@ pub(crate) async fn get_feed_posts(
         _ => return Err(unknown()),
     };
     let view = View::load(s, &c, caller).await?;
-    let ix = Index::new(&view);
+    let ix = indexed(s, &view).await?;
     if !ix.feeds.contains_key(feed.to_string().as_str()) || !view.visible(&feed) {
         return Err(unknown());
     }
@@ -859,7 +877,8 @@ pub(crate) async fn get_post_thread(
     let view = view_for(s, caller, &uri)
         .await?
         .ok_or_else(record_not_found)?;
-    let thread = Index::new(&view)
+    let thread = indexed(s, &view)
+        .await?
         .thread(&uri, depth, height)
         .ok_or_else(record_not_found)?;
     Ok(json!({ "thread": thread }))
@@ -888,7 +907,7 @@ pub(crate) async fn list_interactions(
     let view = view_for(s, caller, &subject)
         .await?
         .ok_or_else(record_not_found)?;
-    let ix = Index::new(&view);
+    let ix = indexed(s, &view).await?;
     if !ix.shown(&subject) {
         return Err(record_not_found());
     }
@@ -930,4 +949,11 @@ pub(crate) async fn list_interactions(
         out["cursor"] = json!(c);
     }
     Ok(out)
+}
+
+/// An index of a community, its posts' derived roots kept.
+async fn indexed<'v>(s: &AppState, view: &'v View) -> XrpcResult<Index<'v>> {
+    let ix = Index::new(view);
+    s.store.keep_roots(&view.skey, &ix.new_roots()).await?;
+    Ok(ix)
 }

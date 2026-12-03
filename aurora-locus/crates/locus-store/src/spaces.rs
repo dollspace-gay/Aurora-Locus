@@ -2239,6 +2239,43 @@ impl Store {
         Ok(rows.into_iter().map(SyncedRecord::from).collect())
     }
 
+    /// The derived roots kept for a community's posts: (uri, root).
+    pub async fn kept_roots(&self, skey: &str) -> CoreResult<Vec<(String, String)>> {
+        on_pool!(
+            self,
+            "SELECT uri, root FROM umbrae_post_root WHERE skey = $1",
+            |q, ex| sqlx::query_as(q)
+                .bind(skey)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Keeps posts' derived roots: (uri, root).
+    pub async fn keep_roots(&self, skey: &str, roots: &[(String, String)]) -> CoreResult<()> {
+        if roots.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.begin().await?;
+        for (uri, root) in roots {
+            on_tx!(
+                &mut tx,
+                "INSERT INTO umbrae_post_root (uri, skey, root) VALUES ($1, $2, $3) \
+                 ON CONFLICT (uri) DO UPDATE SET root = excluded.root",
+                |q, ex| sqlx::query(q)
+                    .bind(uri)
+                    .bind(skey)
+                    .bind(root)
+                    .execute(ex)
+                    .await
+                    .map(|_| ())
+                    .map_err(db_err)
+            )?;
+        }
+        tx.commit().await
+    }
+
     /// Stops syncing a space and drops its copy.
     pub async fn delete_synced_space(&self, space: &str) -> CoreResult<()> {
         let mut tx = self.begin().await?;

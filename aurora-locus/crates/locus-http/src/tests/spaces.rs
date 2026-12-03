@@ -2742,4 +2742,60 @@ async fn the_app_serves_community_posts() {
     assert_eq!(items[0]["post"]["replyCount"], 0);
     assert_eq!(items[0]["post"]["viewer"]["replyDisabled"], true);
     assert_eq!(items[0]["post"]["replyGate"], json!({"allow": []}));
+
+    // A reply naming its parent as a false root stays under the real
+    // root's gate, even once that parent is deleted (its root is kept).
+    let (reply_uri, reply_cid) = (reply.clone(), {
+        let (_, v) = h
+            .call(
+                "GET",
+                &format!(
+                    "/xrpc/com.atproto.space.getRecord?space={}&repo={}&collection=tools.umbrae.post&rkey={}",
+                    q(&spaces[1].2),
+                    q(&b),
+                    reply.rsplit('/').next().unwrap()
+                ),
+                Some(&b_jwt),
+                None,
+            )
+            .await;
+        v["cid"].as_str().unwrap_or_default().to_owned()
+    });
+    let parent = json!({"uri": reply_uri, "cid": reply_cid});
+    let (escape, _) = write(
+        1,
+        "tools.umbrae.post",
+        None,
+        json!({"$type": "tools.umbrae.post", "text": "around the gate", "createdAt": "2026-12-02T00:04:00.000Z",
+               "reply": {"root": parent, "parent": parent}}),
+    )
+    .await;
+    sync_all().await;
+    let v = timeline(&r_jwt).await;
+    assert_eq!(
+        v["items"].as_array().unwrap().len(),
+        1,
+        "refused under the real root: {v}"
+    );
+    let (st, v) = h
+        .post(
+            "com.atproto.space.deleteRecord",
+            Some(&b_jwt),
+            json!({"space": spaces[1].2, "repo": b, "collection": "tools.umbrae.post",
+                   "rkey": reply.rsplit('/').next().unwrap()}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    sync_all().await;
+    let v = timeline(&r_jwt).await;
+    let shown: Vec<&Value> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["post"]["record"]["uri"])
+        .collect();
+    assert!(
+        !shown.contains(&&json!(escape)),
+        "still refused after its parent went: {v}"
+    );
 }

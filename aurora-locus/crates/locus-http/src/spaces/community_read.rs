@@ -91,6 +91,10 @@ pub(crate) struct View {
     pub viewer: String,
     pub states: HashMap<SpaceRef, SpaceState>,
     pub records: Vec<Rec>,
+    /// Posts' derived roots as last kept, held or not.
+    pub kept_roots: HashMap<String, String>,
+    /// The community spaces' key.
+    pub skey: String,
     pub ctx: Ctx,
 }
 
@@ -202,7 +206,15 @@ impl View {
                 locus_umbrae::umbrae::community::Role::Reader
             }
         });
+        let kept_roots = s
+            .store
+            .kept_roots(&community.skey)
+            .await?
+            .into_iter()
+            .collect();
         Ok(Self {
+            skey: community.skey.clone(),
+            kept_roots,
             cref,
             role,
             viewer: viewer.to_owned(),
