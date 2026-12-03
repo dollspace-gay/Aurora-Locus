@@ -684,7 +684,7 @@ volumes for locus's data and Caddy's state.
 The image runs as a non-root user on a slim Debian base, with the `goat`
 CLI included as in the reference's image. A version tag publishes it to
 `ghcr.io/dollspace-gay/aurora-locus` as `X.Y.Z`, `X.Y` and `latest`, built
-fully optimized, and the stack pulls it by default (`0.1` follows the 0.1.x
+fully optimized, and the stack pulls it by default (`0.2` follows the 0.2.x
 patches). To build from the source instead, add `compose.build.yaml` to the
 compose commands. Source builds keep cargo's caches between runs and turn
 link-time optimization off, which roughly halves a rebuild on a server. For a
