@@ -10,6 +10,7 @@
 //! No I/O, no database, no HTTP: callers in locus-store and locus-http
 //! own those.
 
+use p256::elliptic_curve::Generate as _;
 use proto_blue_lex_data::Cid;
 use thiserror::Error;
 
@@ -56,7 +57,7 @@ pub struct CredentialKey(p256::ecdsa::SigningKey);
 impl CredentialKey {
     #[must_use]
     pub fn generate() -> Self {
-        Self(p256::ecdsa::SigningKey::random(&mut rand_core::OsRng))
+        Self(p256::ecdsa::SigningKey::generate())
     }
 
     /// The `did:key` a credential is bound to.
@@ -75,31 +76,6 @@ impl CredentialKey {
     ) -> umbrae_core::httpsig::SignatureFields {
         umbrae_core::httpsig::sign_credential_use(authorization, audience, &self.0)
     }
-
-    /// The credential `token` (already verified: issued by the space's
-    /// authority, for `space`, bound to this key) with this key, as
-    /// umbrae-sync presents it. For an app authorized by its own client
-    /// attestation, with no delegation, which umbrae-sync's `authorize`
-    /// doesn't make.
-    #[must_use]
-    pub fn into_sync_credential(
-        self,
-        space: &umbrae_core::SpaceRef,
-        token: &str,
-        expires_at: i64,
-        space_rev: Option<&str>,
-    ) -> Option<umbrae_sync::Credential> {
-        use base64::Engine as _;
-        let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(self.0.to_bytes());
-        serde_json::from_value(serde_json::json!({
-            "space": space.to_string(),
-            "token": token,
-            "key": key,
-            "expires_at": expires_at,
-            "space_rev": space_rev,
-        }))
-        .ok()
-    }
 }
 
 /// An app's client key (P-256): published in its client metadata's JWKS,
@@ -110,11 +86,7 @@ impl AppKey {
     /// A new key's 32-byte scalar, for storing.
     #[must_use]
     pub fn generate_bytes() -> zeroize::Zeroizing<Vec<u8>> {
-        zeroize::Zeroizing::new(
-            p256::ecdsa::SigningKey::random(&mut rand_core::OsRng)
-                .to_bytes()
-                .to_vec(),
-        )
+        zeroize::Zeroizing::new(p256::ecdsa::SigningKey::generate().to_bytes().to_vec())
     }
 
     #[must_use]
@@ -127,7 +99,7 @@ impl AppKey {
     pub fn jwk(&self, kid: &str) -> serde_json::Value {
         use base64::Engine;
         let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
-        let point = self.0.verifying_key().to_encoded_point(false);
+        let point = self.0.verifying_key().to_sec1_point(false);
         serde_json::json!({
             "kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig", "kid": kid,
             "x": b64(point.x().map(|x| x.as_slice()).unwrap_or_default()),

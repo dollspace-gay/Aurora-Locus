@@ -22,11 +22,10 @@ use axum::http::StatusCode;
 use futures::StreamExt;
 use locus_umbrae::umbrae_core::cid::Cid;
 use locus_umbrae::umbrae_core::drisl;
-use locus_umbrae::umbrae_core::tokens::{self, Expect, TokenError, TokenKind};
 use locus_umbrae::umbrae_core::{SpaceRef, Value as D};
 use locus_umbrae::umbrae_sync::{
     self as us, Checked, Credential, Directory, Identity, RepoChange, ResolveError, SpaceCursor,
-    SyncError, Transport, TransportError, XrpcName,
+    SyncError, Transport, TransportError,
 };
 use serde_json::{Value, json};
 
@@ -218,67 +217,17 @@ async fn authorize(
     space: &SpaceRef,
     token: &str,
 ) -> Result<Credential, SyncError> {
-    let dir = Dir(s);
-    let authority = dir.resolve(space.authority(), false).await?;
-    let key = locus_umbrae::CredentialKey::generate();
-    let kid = key.did_key();
     let attestation = app::attestation(s, space.authority())
         .await
         .map_err(|_| SyncError::MissingKey("app client key"))?;
-    let space_str = space.to_string();
-    let r = net
-        .send(us::Request {
-            method: us::Method::Post,
-            base: authority.pds.clone(),
-            nsid: "com.atproto.space.authorizeSpaceSync",
-            query: vec![],
-            headers: vec![],
-            body: Some(json!({
-                "space": space_str,
-                "credentialKey": kid,
-                "clientAttestation": attestation,
-                "notify": {"endpoint": s.public_url, "token": token},
-            })),
-        })
-        .await?;
-    let j: Value = if r.status == 200 {
-        serde_json::from_slice(&r.body).map_err(|_| SyncError::Malformed("response is not JSON"))?
-    } else {
-        let name = serde_json::from_slice::<Value>(&r.body)
-            .ok()
-            .and_then(|v| v["error"].as_str().map(str::to_owned))
-            .unwrap_or_default();
-        return Err(SyncError::Xrpc {
-            status: r.status,
-            error: XrpcName::new(&name),
-        });
+    let notify = us::Notify {
+        endpoint: s.public_url.clone(),
+        token: token.to_owned(),
     };
-    let credential = j["credential"]
-        .as_str()
-        .ok_or(SyncError::Malformed("no credential"))?;
-    let expect = Expect {
-        aud: None,
-        sub: Some(&space_str),
-    };
-    let verify = |k: Option<String>| {
-        tokens::verify(
-            TokenKind::Credential,
-            credential,
-            now_ms() / 1000,
-            &expect,
-            |_, _| k.clone(),
-        )
-    };
-    let mut claims = verify(authority.signing_key.clone());
-    if matches!(claims, Err(TokenError::BadJwtSignature)) {
-        claims = verify(dir.resolve(space.authority(), true).await?.signing_key);
-    }
-    let claims = claims.map_err(SyncError::Token)?;
-    if claims.iss != space.authority() || claims.cnf_kid.as_deref() != Some(kid.as_str()) {
-        return Err(SyncError::CredentialMismatch);
-    }
-    key.into_sync_credential(space, credential, claims.exp, j["spaceRev"].as_str())
-        .ok_or(SyncError::Malformed("credential"))
+    us::authorize_attested(net, &Dir(s), space, &attestation, Some(&notify), || {
+        now_ms() / 1000
+    })
+    .await
 }
 
 pub(crate) async fn held_credential(s: &AppState, space: &str) -> Option<Credential> {

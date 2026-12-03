@@ -4,7 +4,7 @@
 //! signing keys) and publishes the public key in the DID document.
 
 use p256::SecretKey;
-use rand_core::OsRng;
+use p256::elliptic_curve::Generate as _;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -31,7 +31,7 @@ impl std::fmt::Debug for KemKey {
 impl KemKey {
     #[must_use]
     pub fn generate() -> Self {
-        Self(SecretKey::random(&mut OsRng))
+        Self(SecretKey::generate())
     }
 
     /// From its 32-byte scalar, as [`KemKey::to_bytes`] gives it.

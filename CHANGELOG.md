@@ -198,6 +198,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MethodNotImplemented`, with or without an `atproto-proxy` header.
   Before, they went to the AppView, so their Umbrae records and
   credentials could have left the server.
+- Umbrae 0.12.0, on the k256/p256 0.14 crates: spaces' KEM keys, space
+  credential keys and the Umbrae app's client key run on the fixed
+  constant-time code for crypto-bigint's timing advisory
+  (RUSTSEC-2026-0387).
 
 ## [0.2.0] - 2026-12-03
 
