@@ -398,8 +398,7 @@ async fn fan_out(s: &AppState, space: &SpaceRef, update: Value, space_rev: &str)
     .await
     .unwrap_or_default();
     if !lapsed.is_empty() {
-        let notice =
-            json!({"$type": "com.atproto.space.defs#registrationExpired", "spaceRev": space_rev});
+        let notice = json!({"$type": "com.atproto.space.notifySpaceUpdate#registrationExpired", "spaceRev": space_rev});
         reliable_notices(s, space, lapsed, notice, false).await;
     }
 }
@@ -449,7 +448,7 @@ async fn reliable_notices(
 /// A notice that can't be delivered: an expired registration goes (if it's
 /// still lapsed).
 async fn abandon(s: &AppState, space: &str, endpoint: &str, token: &str, notice: &Value) {
-    if notice["$type"] == "com.atproto.space.defs#registrationExpired" {
+    if notice["$type"] == "com.atproto.space.notifySpaceUpdate#registrationExpired" {
         let _ = s
             .store
             .remove_space_registration(space, endpoint, token, true)
@@ -468,7 +467,7 @@ pub async fn space_deleted(
         s,
         space,
         to,
-        json!({"$type": "com.atproto.space.defs#spaceDeleted"}),
+        json!({"$type": "com.atproto.space.notifySpaceUpdate#spaceDeleted"}),
         true,
     )
     .await;
@@ -558,7 +557,7 @@ pub async fn retry_pass(s: &AppState) -> CoreResult<usize> {
         }
         // Still owed? An expiry only while the registration is still
         // lapsed; a deletion only while the space is still deleted.
-        let owed = if notice["$type"] == "com.atproto.space.defs#spaceDeleted" {
+        let owed = if notice["$type"] == "com.atproto.space.notifySpaceUpdate#spaceDeleted" {
             s.store
                 .space(&space)
                 .await?

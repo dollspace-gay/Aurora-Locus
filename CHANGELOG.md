@@ -52,6 +52,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#atproto_kem` key. `getDelegationToken` and `notifyCredentialsRevoked`.
   A blob only space records use is never served by the public
   `com.atproto.sync.getBlob`.
+- Moving space data: `importRepo` (a space repo from its STAR archive),
+  `exportSpaceMeta` and `importSpaceMeta` (a space's configuration and
+  writer set).
+- An admin takes down a space record with `updateSubjectStatus` on its
+  `at:space/` URI: it's hidden from every read, its author's included,
+  and the repo's `getRepo` answers `RecordsTakendown` until it's
+  restored. The consent page describes `space:` grants, with a warning on
+  one that covers every kind of space of every account.
+- Outbound HTTPS trusts the system's certificate store as well as the
+  bundled roots, so a private CA can be added (`SSL_CERT_FILE`).
+- `PDS_DEV_MODE` also applies on a `.test` hostname (reserved for
+  testing, never public), as well as a local one.
 - Hosting spaces: an account here can be a space's authority.
   `createSpace`, `updateSpace`, `deleteSpace` and `getSpace`, with the
   personal, member and managed space policies; `memberspace.putMembers`,
@@ -66,19 +78,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`notifySpaceUpdate`; expiry and deletion notices retried for 72 hours,
   by the new `space-notices` job). `authorizeSpaceSync` issues 10-minute
   space credentials on a user's delegation token and an app's client
-  attestation, as the policy allows.
-- Moving space data: `importRepo` (a space repo from its STAR archive),
-  `exportSpaceMeta` and `importSpaceMeta` (a space's configuration and
-  writer set).
-- An admin takes down a space record with `updateSubjectStatus` on its
-  `at:space/` URI: it's hidden from every read, its author's included,
-  and the repo's `getRepo` answers `RecordsTakendown` until it's
-  restored. The consent page describes `space:` grants, with a warning on
-  one that covers every kind of space of every account.
-- Outbound HTTPS trusts the system's certificate store as well as the
-  bundled roots, so a private CA can be added (`SSL_CERT_FILE`).
-- `PDS_DEV_MODE` also applies on a `.test` hostname (reserved for
-  testing, never public), as well as a local one.
+  attestation, as the policy allows. Deletion and lapsed-registration
+  notices are typed `com.atproto.space.notifySpaceUpdate#spaceDeleted` and
+  `#registrationExpired`, as the reference does.
 
 ### Security
 
