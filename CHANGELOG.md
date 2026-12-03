@@ -132,6 +132,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quotes, the viewer's like, repost and reply state, feeds and reply
   gates. A root's threadgate refuses replies at display time, and the
   replies it hides are shown only to their authors (they still count).
+  A `!takedown` in a writer's space by its authority or the community's
+  named labeler hides the record from everyone; the labeler's other
+  in-space labels are served on post views.
   `getPostThread` serves a post with its ancestors and replies, keeping a
   thread's shape with placeholders, and `listInteractions` a post's
   replies, quotes, likes and reposts, with block notices for replies and

@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use locus_umbrae::umbrae::access::{self, Tri, ViewContext};
 use locus_umbrae::umbrae::app::{self as uapp, ReplyKind};
 use locus_umbrae::umbrae::community::{self as ucom, ReferencedPost};
+use locus_umbrae::umbrae::labeler;
 use locus_umbrae::umbrae_core::{SpaceRecordUri, Value as D};
 use locus_umbrae::umbrae_lexicons::{
     FEED, Feed, LIKE, POST, POSTGATE, Post, Postgate, REPOST, Record, ReplyRule, THREADGATE,
@@ -344,6 +345,28 @@ impl<'v> Index<'v> {
         ));
         v["embeddingDisabled"] = json!(self.postgates.get(&u).is_some_and(|g| g.disable_quotes));
         out["viewer"] = v;
+        let labels: Vec<Value> = self
+            .view
+            .labels
+            .iter()
+            .filter(|(_, l)| l.record() == Some(uri))
+            .filter(|(w, l)| {
+                self.state_of(uri).is_some_and(|st| {
+                    labeler::can_view_space_label(
+                        Some(&self.view.viewer),
+                        l,
+                        w.author(),
+                        st,
+                        &self.view.trusted,
+                        &self.view.ctx,
+                    )
+                })
+            })
+            .map(|(w, l)| label_json(w.author(), l))
+            .collect();
+        if !labels.is_empty() {
+            out["labels"] = json!(labels);
+        }
         let feeds: Vec<String> = post
             .feeds
             .iter()
@@ -456,6 +479,19 @@ impl<'v> Index<'v> {
         r["$type"] = json!(RECORD);
         Some(r)
     }
+}
+
+/// An in-space label as `com.atproto.label.defs#label`, its writer the
+/// source.
+fn label_json(src: &str, l: &locus_umbrae::umbrae_lexicons::SpaceLabel) -> Value {
+    let mut out = json!({"src": src, "uri": l.uri, "val": l.val, "cts": l.cts});
+    if let Some(c) = &l.cid {
+        out["cid"] = json!(c.to_string());
+    }
+    if let Some(e) = &l.exp {
+        out["exp"] = json!(e);
+    }
+    out
 }
 
 fn unavailable() -> Value {

@@ -18,10 +18,13 @@ use axum::response::Response;
 use locus_store::spaces::Community;
 use locus_umbrae::umbrae::access::{self, SpaceState, Tri, ViewContext};
 use locus_umbrae::umbrae::app as uapp;
+use locus_umbrae::umbrae::labeler;
 use locus_umbrae::umbrae_core::drisl;
 use locus_umbrae::umbrae_core::policy::MemberAccess;
 use locus_umbrae::umbrae_core::{SpaceRecordUri, SpaceRef, Value as D};
-use locus_umbrae::umbrae_lexicons::{BLOCKS_SKEY, CommunityRef, SPACE_TYPE};
+use locus_umbrae::umbrae_lexicons::{
+    BLOCKS_SKEY, CommunityRef, SPACE_LABEL, SPACE_TYPE, SpaceLabel, validate_space_label,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -136,6 +139,11 @@ pub(crate) struct View {
     /// The community spaces' key.
     pub skey: String,
     pub ctx: Ctx,
+    /// The in-space labels in effect.
+    pub labels: Vec<(SpaceRecordUri, SpaceLabel)>,
+    /// The labelers whose labels the app applies for everyone: the
+    /// community's named labeler.
+    pub trusted: BTreeSet<String>,
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Option<Map> {
@@ -207,6 +215,29 @@ impl View {
             accounts.insert(did.clone());
             states.insert(space, state);
         }
+        // In-space labels: the authority's and the community labeler's
+        // `!takedown` hide records; the labeler's others are served.
+        let mut labels = Vec::new();
+        for r in records.iter().filter(|r| r.uri.collection() == SPACE_LABEL) {
+            if let Ok(l) = validate_space_label(&r.uri, &r.value) {
+                labels.push((r.uri.clone(), l));
+            }
+        }
+        let now = locus_core::time::now_ms();
+        let current: Vec<(SpaceRecordUri, SpaceLabel)> =
+            labeler::current_space_labels(labels.iter().map(|(u, l)| (u, l)), now)
+                .into_iter()
+                .map(|(u, l)| (u.clone(), l.clone()))
+                .collect();
+        for (space, state) in &mut states {
+            labeler::apply_takedowns(
+                state,
+                current
+                    .iter()
+                    .filter(|(u, _)| u.space() == space)
+                    .map(|(u, l)| (u, l)),
+            );
+        }
         let ctx = Ctx::load(s, &accounts).await?;
         let role = members.iter().find(|(d, _)| d == viewer).map(|(_, st)| {
             if st.role == "writer" {
@@ -222,6 +253,8 @@ impl View {
             .into_iter()
             .collect();
         Ok(Self {
+            labels: current,
+            trusted: community.labeler.iter().cloned().collect(),
             skey: community.skey.clone(),
             kept_roots,
             cref,

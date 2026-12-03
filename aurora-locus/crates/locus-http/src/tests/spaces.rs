@@ -3000,3 +3000,121 @@ async fn the_app_shows_a_members_profile_to_its_audience() {
     let (st, _) = profile(&viewer_jwt).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }
+
+/// The community's named labeler, writing into a writer's space: its
+/// `!takedown` hides the post from everyone, its other labels show on
+/// the post's view.
+#[tokio::test]
+async fn the_communitys_labeler_labels_and_takes_down_posts() {
+    let h = harness(false).await;
+    h.state
+        .settings
+        .set("umbrae.app", json!(true), "test")
+        .await
+        .unwrap();
+    let (_, metadata) = h
+        .call("GET", "/umbrae/client-metadata.json", None, None)
+        .await;
+    let (_, jwks) = h.call("GET", "/umbrae/jwks.json", None, None).await;
+    let client_id = crate::spaces::app::client_id(&h.state);
+    h.state.oauth_clients.seed(&client_id, metadata.clone());
+    h.state
+        .oauth_clients
+        .seed(metadata["jwks_uri"].as_str().unwrap(), jwks);
+    let app = crate::spaces::app::service_ref(&h.state);
+    let (labeler, labeler_jwt) = account(&h, "lablabeler").await;
+    let mut community = club("club", "open", true, &app);
+    community.labeler = Some(labeler.clone());
+    let skey = community.skey.clone();
+    h.state.store.put_community(&community).await.unwrap();
+    let (a, a_jwt) = account(&h, "labwriter").await;
+    let (r, r_jwt) = account(&h, "labreader").await;
+    for (did, role) in [(&a, "writer"), (&r, "reader")] {
+        h.state
+            .store
+            .put_community_member("club", did, role, false)
+            .await
+            .unwrap();
+    }
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createSpace",
+            Some(&a_jwt),
+            json!({"spaceType": "tools.umbrae.space", "skey": skey, "policy": {
+                "$type": "com.atproto.managedspace.policy", "managingApp": app, "publishPolicy": true}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let space = v["space"].as_str().unwrap().to_owned();
+    let create = |jwt: &str, repo: &str, collection: &str, record: Value| {
+        let body =
+            json!({"space": space, "repo": repo, "collection": collection, "record": record});
+        let (h, jwt) = (&h, jwt.to_owned());
+        async move {
+            let (st, v) = h
+                .post("com.atproto.space.createRecord", Some(&jwt), body)
+                .await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+            v["uri"].as_str().unwrap().to_owned()
+        }
+    };
+    let post = |text: &str| json!({"$type": "tools.umbrae.post", "text": text, "createdAt": "2026-12-02T00:00:00.000Z"});
+    let kept = create(&a_jwt, &a, "tools.umbrae.post", post("kept")).await;
+    let gone = create(&a_jwt, &a, "tools.umbrae.post", post("gone")).await;
+    let label = |uri: &str, val: &str| {
+        json!({"$type": "com.atproto.label.record", "uri": uri, "val": val,
+               "cts": "2026-12-02T00:05:00.000Z"})
+    };
+    create(
+        &labeler_jwt,
+        &labeler,
+        "com.atproto.label.record",
+        label(&kept, "spoiler"),
+    )
+    .await;
+    create(
+        &labeler_jwt,
+        &labeler,
+        "com.atproto.label.record",
+        label(&gone, "!takedown"),
+    )
+    .await;
+    let (st, v, _) = app_call(
+        &h,
+        "tools.umbrae.community.registerSpace",
+        &a_jwt,
+        "",
+        Some(json!({"key": "club"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+
+    let (st, v, _) = app_call(
+        &h,
+        "tools.umbrae.community.getTimeline",
+        &r_jwt,
+        "?key=club",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "taken down: {v}");
+    let p = &items[0]["post"];
+    assert_eq!(p["record"]["uri"], json!(kept));
+    assert_eq!(p["labels"][0]["val"], "spoiler", "{v}");
+    assert_eq!(p["labels"][0]["src"], json!(labeler));
+    // The author doesn't see it either.
+    let (_, v, _) = app_call(
+        &h,
+        "tools.umbrae.community.getRecords",
+        &a_jwt,
+        &format!("?uris={}", q(&gone)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        v["records"][0]["$type"], "tools.umbrae.private.getRecords#notFound",
+        "{v}"
+    );
+}
