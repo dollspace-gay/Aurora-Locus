@@ -638,3 +638,296 @@ fn page(
     }
     Ok(out)
 }
+
+// ---------------------------------------------------------------- threads and interactions
+
+impl Index<'_> {
+    /// What stands for a post the viewer isn't shown: a block notice where
+    /// only a block hides it, else the placeholder.
+    fn stand_in(&self, uri: &SpaceRecordUri) -> Value {
+        if self.referenced(uri) == ReferencedPost::Blocked {
+            self.blocked_post(uri)
+        } else {
+            unavailable()
+        }
+    }
+
+    fn parent_of(&self, uri: &str) -> Option<SpaceRecordUri> {
+        let reply = self.posts.get(uri)?.reply.as_ref()?;
+        hidden(&reply.parent.target).cloned()
+    }
+
+    /// The chain above `uri`, at most `height` ancestors: each shown, or a
+    /// stand-in; it stops at a parent the app doesn't hold, itself a
+    /// placeholder.
+    fn parents(&self, uri: &str, height: i64) -> Option<Value> {
+        if height == 0 {
+            return None;
+        }
+        let parent = self.parent_of(uri)?;
+        let p = parent.to_string();
+        if !self.posts.contains_key(p.as_str()) {
+            return Some(json!({ "post": unavailable() }));
+        }
+        let post = if self.shown(&parent) {
+            self.post_view(&parent).unwrap_or_else(unavailable)
+        } else {
+            self.stand_in(&parent)
+        };
+        let mut node = json!({ "post": post });
+        if let Some(above) = self.parents(&p, height - 1) {
+            node["parent"] = above;
+        }
+        Some(node)
+    }
+
+    /// The replies under `uri`, `depth` levels, oldest first, at most
+    /// [`uapp::MAX_REPLIES_PER_NODE`] per node. A reply the viewer isn't
+    /// shown stays only as a stand-in holding visible replies of its own.
+    fn replies_under(&self, uri: &str, depth: i64) -> (Vec<Value>, bool) {
+        if depth == 0 {
+            return (Vec::new(), false);
+        }
+        let mut children: Vec<&Rec> = self
+            .replies
+            .get(uri)
+            .into_iter()
+            .flatten()
+            .filter_map(|u| self.by_uri.get(u).copied())
+            .collect();
+        children.sort_by_key(|r| View::position(r));
+        let mut out = Vec::new();
+        let mut more = false;
+        for child in children {
+            let (sub, sub_more) = self.replies_under(&child.uri_str, depth - 1);
+            let post = if self.shown(&child.uri) {
+                self.post_view(&child.uri)
+            } else if !sub.is_empty() {
+                Some(self.stand_in(&child.uri))
+            } else {
+                None
+            };
+            let Some(post) = post else { continue };
+            if out.len() == uapp::MAX_REPLIES_PER_NODE {
+                more = true;
+                break;
+            }
+            let mut node = json!({ "post": post });
+            if !sub.is_empty() {
+                node["replies"] = json!(sub);
+            }
+            if sub_more {
+                node["moreReplies"] = json!(true);
+            }
+            out.push(node);
+        }
+        (out, more)
+    }
+
+    fn thread(&self, uri: &SpaceRecordUri, depth: i64, height: i64) -> Option<Value> {
+        let u = uri.to_string();
+        if !self.posts.contains_key(u.as_str()) {
+            return None;
+        }
+        if !self.shown(uri) {
+            return (self.referenced(uri) == ReferencedPost::Blocked)
+                .then(|| json!({ "post": self.blocked_post(uri) }));
+        }
+        let mut node = json!({ "post": self.post_view(uri)? });
+        if let Some(p) = self.parents(&u, height) {
+            node["parent"] = p;
+        }
+        let (replies, more) = self.replies_under(&u, depth);
+        if !replies.is_empty() {
+            node["replies"] = json!(replies);
+        }
+        if more {
+            node["moreReplies"] = json!(true);
+        }
+        Some(node)
+    }
+
+    /// `listInteractions`' candidates on a shown subject: each position,
+    /// with the item, or the block notice for a reply or quote only a block
+    /// hides.
+    fn interactions(
+        &self,
+        subject: &SpaceRecordUri,
+        collection: Option<&str>,
+    ) -> Vec<(uapp::Position, Result<Value, Value>)> {
+        let s = subject.to_string();
+        let wants = |c: &str| collection.is_none_or(|w| w == c);
+        let mut out = Vec::new();
+        if wants(POST) {
+            let detached = |q: &SpaceRecordUri| {
+                self.postgates
+                    .get(&s)
+                    .is_some_and(|g| g.disable_quotes || g.detached_embedding_uris.contains(q))
+            };
+            let replies = self
+                .replies
+                .get(&s)
+                .into_iter()
+                .flatten()
+                .map(|u| (u, false));
+            let quotes = self.quotes.get(&s).into_iter().flatten().map(|u| (u, true));
+            let mut seen = HashSet::new();
+            for (u, quote) in replies.chain(quotes) {
+                let Some(rec) = self.by_uri.get(u) else {
+                    continue;
+                };
+                if !seen.insert(*u) || (quote && detached(&rec.uri)) {
+                    continue;
+                }
+                let pos = View::position(rec);
+                if self.shown(&rec.uri) {
+                    if let Some(pv) = self.post_view(&rec.uri) {
+                        out.push((pos, Ok(pv)));
+                    }
+                } else if self.referenced(&rec.uri) == ReferencedPost::Blocked {
+                    out.push((pos, Err(self.blocked_post(&rec.uri))));
+                }
+            }
+        }
+        let viewer = Some(self.view.viewer.as_str());
+        if wants(LIKE) {
+            for rec in self.likes.get(&s).into_iter().flatten() {
+                if self.view.visible(&rec.uri)
+                    && let Some(mut r) = self.record(rec)
+                {
+                    r["$type"] = json!(RECORD);
+                    out.push((View::position(rec), Ok(r)));
+                }
+            }
+        }
+        if wants(REPOST) {
+            for (rec, subj) in self.reposts.get(&s).into_iter().flatten() {
+                let (Some(rs), Some(ss)) = (self.state_of(&rec.uri), self.state_of(subj)) else {
+                    continue;
+                };
+                if access::can_view_repost(viewer, &rec.uri, rs, subj, ss, &self.view.ctx)
+                    && let Some(mut r) = self.record(rec)
+                {
+                    r["$type"] = json!(RECORD);
+                    out.push((View::position(rec), Ok(r)));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The community `uri` is in, loaded for a member caller; `None` for one
+/// the caller isn't a member of, or the app doesn't keep.
+async fn view_for(s: &AppState, caller: &str, uri: &SpaceRecordUri) -> XrpcResult<Option<View>> {
+    match s.store.community_by_skey(uri.space().skey()).await? {
+        Some(c) if s.store.community_member(&c.key, caller).await?.is_some() => {
+            Ok(Some(View::load(s, &c, caller).await?))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn record_not_found() -> XrpcError {
+    XrpcError::named("RecordNotFound", "Record not found")
+}
+
+fn strict_uri(u: &str) -> XrpcResult<SpaceRecordUri> {
+    SpaceRecordUri::parse(u).map_err(|_| XrpcError::invalid_request("not a strict at:space URI"))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ThreadParams {
+    uri: String,
+    depth: Option<i64>,
+    parent_height: Option<i64>,
+}
+
+pub(crate) async fn get_post_thread(
+    s: &AppState,
+    caller: &str,
+    p: ThreadParams,
+) -> XrpcResult<Value> {
+    let (lo, hi, d) = uapp::THREAD_DEPTH;
+    let depth = uapp::bounded(p.depth, lo, hi, d)
+        .ok_or_else(|| XrpcError::invalid_request("depth must be 0 to 10"))?;
+    let (lo, hi, d) = uapp::THREAD_PARENT_HEIGHT;
+    let height = uapp::bounded(p.parent_height, lo, hi, d)
+        .ok_or_else(|| XrpcError::invalid_request("parentHeight must be 0 to 100"))?;
+    let uri = strict_uri(&p.uri)?;
+    let view = view_for(s, caller, &uri)
+        .await?
+        .ok_or_else(record_not_found)?;
+    let thread = Index::new(&view)
+        .thread(&uri, depth, height)
+        .ok_or_else(record_not_found)?;
+    Ok(json!({ "thread": thread }))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct InteractionsParams {
+    subject: String,
+    collection: Option<String>,
+    limit: Option<i64>,
+    cursor: Option<String>,
+}
+
+const INTERACTIONS: &str = "tools.umbrae.community.listInteractions";
+
+pub(crate) async fn list_interactions(
+    s: &AppState,
+    caller: &str,
+    p: InteractionsParams,
+) -> XrpcResult<Value> {
+    let limit = uapp::page_limit(p.limit)
+        .ok_or_else(|| XrpcError::invalid_request("limit must be 1 to 100"))?;
+    let secret = cursor_secret(s).await?;
+    let after = open(&secret, caller, INTERACTIONS, p.cursor.as_deref())?;
+    let subject = strict_uri(&p.subject)?;
+    let view = view_for(s, caller, &subject)
+        .await?
+        .ok_or_else(record_not_found)?;
+    let ix = Index::new(&view);
+    if !ix.shown(&subject) {
+        return Err(record_not_found());
+    }
+    let mut candidates = ix.interactions(&subject, p.collection.as_deref());
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut blocked_seen = Vec::new();
+    let page = uapp::fill_page(
+        candidates
+            .into_iter()
+            .filter(|(pos, _)| after.as_ref().is_none_or(|c| pos.is_after(c)))
+            .map(|(pos, item)| match item {
+                Ok(v) => (pos, Some(v)),
+                Err(notice) => {
+                    blocked_seen.push((pos.clone(), notice));
+                    (pos, None)
+                }
+            }),
+        limit,
+        usize::MAX,
+    );
+    // The block notices in the page's range: above the page's last item
+    // when it has a cursor, everything left otherwise.
+    let floor = match &page.cursor {
+        Some(uapp::NextCursor::Plain(p) | uapp::NextCursor::Sealed(p)) => Some(p.clone()),
+        None => None,
+    };
+    let blocked: Vec<Value> = blocked_seen
+        .into_iter()
+        .filter(|(pos, _)| floor.as_ref().is_none_or(|f| !pos.is_after(f)))
+        .map(|(_, v)| v)
+        .collect();
+    let mut out = json!({ "records": page.items });
+    if !blocked.is_empty() {
+        out["blocked"] = json!(blocked);
+    }
+    if let Some(next) = page.cursor
+        && let Some(c) = uapp::cursor_string(&secret, caller, INTERACTIONS, &next)
+    {
+        out["cursor"] = json!(c);
+    }
+    Ok(out)
+}

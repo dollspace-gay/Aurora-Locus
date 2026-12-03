@@ -123,6 +123,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   along the parents it holds, with placeholders and block notices),
   quotes, the viewer's like, repost and reply state, feeds and reply
   gates. A root's threadgate refuses replies at display time.
+  `getPostThread` serves a post with its ancestors and replies, keeping a
+  thread's shape with placeholders, and `listInteractions` a post's
+  replies, quotes, likes and reposts, with block notices for replies and
+  quotes only a block hides.
 
 ### Security
 

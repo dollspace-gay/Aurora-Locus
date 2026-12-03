@@ -38,6 +38,8 @@ const QUERIES: &[&str] = &[
     "getRecords",
     "getTimeline",
     "getFeedPosts",
+    "getPostThread",
+    "listInteractions",
 ];
 const PROCEDURES: &[&str] = &[
     "join",
@@ -141,6 +143,10 @@ async fn answer(
         "getRecords" => super::community_posts::get_records(s, caller, uri).await,
         "getTimeline" => super::community_posts::get_timeline(s, caller, params(uri)?).await,
         "getFeedPosts" => super::community_posts::get_feed_posts(s, caller, params(uri)?).await,
+        "getPostThread" => super::community_posts::get_post_thread(s, caller, params(uri)?).await,
+        "listInteractions" => {
+            super::community_posts::list_interactions(s, caller, params(uri)?).await
+        }
         "getCommunity" => get_community(s, caller, params(uri)?).await,
         "listMyCommunities" => list_my_communities(s, caller, params(uri)?).await,
         "listMembers" => list_members(s, caller, params(uri)?).await,

@@ -2656,6 +2656,77 @@ async fn the_app_serves_community_posts() {
         json!({"$type": "tools.umbrae.private.getRecords#notFound", "uri": "nope"})
     );
 
+    // The thread around the root: the reply under it, and the reply's
+    // parent above it.
+    let (st, v, _) = app_call(
+        &h,
+        "tools.umbrae.community.getPostThread",
+        &r_jwt,
+        &format!("?uri={}", q(&p1)),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["thread"]["post"]["record"]["uri"], json!(p1));
+    assert_eq!(
+        v["thread"]["replies"][0]["post"]["record"]["uri"],
+        json!(reply),
+        "{v}"
+    );
+    let (_, v, _) = app_call(
+        &h,
+        "tools.umbrae.community.getPostThread",
+        &r_jwt,
+        &format!("?uri={}", q(&reply)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        v["thread"]["parent"]["post"]["record"]["uri"],
+        json!(p1),
+        "{v}"
+    );
+    let (st, v, _) = app_call(
+        &h,
+        "tools.umbrae.community.getPostThread",
+        &r_jwt,
+        &format!("?uri={}&depth=11", q(&p1)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("InvalidRequest"))
+    );
+
+    // Its interactions: the reply as a post view, the like as a record.
+    let (st, v, _) = app_call(
+        &h,
+        "tools.umbrae.community.listInteractions",
+        &r_jwt,
+        &format!("?subject={}", q(&p1)),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let recs = v["records"].as_array().unwrap();
+    assert_eq!(recs.len(), 2, "{v}");
+    assert_eq!(
+        recs[0]["$type"], "tools.umbrae.private.getRecords#record",
+        "the like is newest"
+    );
+    assert_eq!(recs[1]["$type"], "tools.umbrae.community.defs#postView");
+    let (_, v, _) = app_call(
+        &h,
+        "tools.umbrae.community.listInteractions",
+        &r_jwt,
+        &format!("?subject={}&collection=tools.umbrae.like&limit=1", q(&p1)),
+        None,
+    )
+    .await;
+    assert_eq!(v["records"].as_array().unwrap().len(), 1, "{v}");
+    assert!(v["cursor"].is_string(), "a full page carries a cursor: {v}");
+
     // The root's author gates it to nobody: the reply is refused.
     write(
         0,
