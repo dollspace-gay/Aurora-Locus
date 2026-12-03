@@ -54,6 +54,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without reloading the page (the built-in script, with its integrity
   hash); removals ask first. Every form still works without JavaScript.
 
+### Security
+
+- lettre 0.11.25 (SMTP reply injection, dot-stuffing and quoted-address
+  fixes: RUSTSEC-2026-0560 to 0565) and url 2.5.9 (RUSTSEC-2026-0592).
+  RUSTSEC-2026-0620 (curve25519-dalek's AVX-512 backend) is ignored: that
+  backend builds only on a nightly compiler, never in Locus.
+
 ## [0.1.3] - 2026-11-12
 
 ### Added
