@@ -16,6 +16,7 @@ pub mod host;
 pub mod migrate;
 pub mod notifications;
 pub mod notify;
+pub mod private;
 pub mod profile;
 pub mod read;
 pub mod write;

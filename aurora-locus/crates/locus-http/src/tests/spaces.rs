@@ -3340,3 +3340,190 @@ async fn the_app_notifies_community_members() {
     let v = notes(&m_jwt).await;
     assert!(reasons(&v).contains(&"subscribed-post".to_owned()), "{v}");
 }
+
+/// An AppView that answers getRelationships with no follows or blocks.
+async fn quiet_appview() -> String {
+    let app = Router::new().route(
+        "/xrpc/app.bsky.graph.getRelationships",
+        axum::routing::get(
+            |axum::extract::RawQuery(q): axum::extract::RawQuery| async move {
+                let others: Vec<String> =
+                    url::form_urlencoded::parse(q.unwrap_or_default().as_bytes())
+                        .filter(|(k, _)| k == "others")
+                        .map(|(_, v)| v.into_owned())
+                        .collect();
+                let rels: Vec<Value> = others
+                    .iter()
+                    .map(|d| json!({"$type": "app.bsky.graph.defs#relationship", "did": d}))
+                    .collect();
+                axum::Json(json!({ "relationships": rels }))
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+/// A private account at the app: it registers its private space; a
+/// follower requests, the owner approves in the space, the follower is
+/// allowed and following; an unfollow stands, and the owner is told which
+/// approvals to delete.
+#[tokio::test]
+async fn the_app_keeps_a_private_accounts_followers() {
+    let h = harness(false).await;
+    for (k, v) in [
+        ("umbrae.app", json!(true)),
+        ("appview.url", json!(quiet_appview().await)),
+        ("appview.did", json!("did:web:appview.test")),
+    ] {
+        h.state.settings.set(k, v, "test").await.unwrap();
+    }
+    let (_, metadata) = h
+        .call("GET", "/umbrae/client-metadata.json", None, None)
+        .await;
+    let (_, jwks) = h.call("GET", "/umbrae/jwks.json", None, None).await;
+    let client_id = crate::spaces::app::client_id(&h.state);
+    h.state.oauth_clients.seed(&client_id, metadata.clone());
+    h.state
+        .oauth_clients
+        .seed(metadata["jwks_uri"].as_str().unwrap(), jwks);
+    let app = crate::spaces::app::service_ref(&h.state);
+    let (o, o_jwt) = account(&h, "privowner").await;
+    let (f, f_jwt) = account(&h, "privfollower").await;
+    let (_, x_jwt) = account(&h, "privstranger").await;
+
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createSpace",
+            Some(&o_jwt),
+            json!({"spaceType": "tools.umbrae.private", "skey": "self", "policy": {
+                "$type": "com.atproto.managedspace.policy", "managingApp": app, "publishPolicy": true}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let space = v["space"].as_str().unwrap().to_owned();
+    let put = |collection: &str, rkey: &str, record: Value| {
+        let body = json!({"space": space, "repo": o, "collection": collection, "rkey": rkey,
+                          "record": record, "validate": false});
+        let (h, jwt) = (&h, o_jwt.clone());
+        async move {
+            let (st, v) = h
+                .post("com.atproto.space.createRecord", Some(&jwt), body)
+                .await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+        }
+    };
+    put(
+        "tools.umbrae.private.rules",
+        "self",
+        json!({"$type": "tools.umbrae.private.rules", "approvalsInSpace": true,
+               "allow": [{"$type": "tools.umbrae.private.rules#approvedFollowers"}],
+               "createdAt": "2026-12-03T00:00:00.000Z"}),
+    )
+    .await;
+    let call = |lxm: &str, jwt: &str, query: String, body: Option<Value>| {
+        let (h, lxm, jwt) = (&h, format!("tools.umbrae.private.{lxm}"), jwt.to_owned());
+        async move {
+            let (st, v, _) = app_call(h, &lxm, &jwt, &query, body).await;
+            (st, v)
+        }
+    };
+    let access = |jwt: &str| {
+        let (call, q) = (&call, format!("?actor={o}"));
+        let jwt = jwt.to_owned();
+        async move {
+            let (st, v) = call("getAccess", &jwt, q, None).await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+            v
+        }
+    };
+    let (st, v) = call("register", &o_jwt, String::new(), Some(json!({}))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(access(&o_jwt).await["state"], "owner");
+    assert_eq!(
+        access(&f_jwt).await,
+        json!({"state": "none", "following": false})
+    );
+
+    let (st, v) = call(
+        "requestFollow",
+        &f_jwt,
+        String::new(),
+        Some(json!({"actor": o})),
+    )
+    .await;
+    assert_eq!(
+        (st, v),
+        (
+            StatusCode::OK,
+            json!({"state": "requested", "following": false})
+        )
+    );
+    assert_eq!(access(&f_jwt).await["state"], "requested");
+    let (_, v) = call("listRequests", &o_jwt, String::new(), None).await;
+    assert_eq!(v["requests"][0]["did"], json!(f), "{v}");
+    let (st, _) = call("listRequests", &x_jwt, String::new(), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "only the owner lists");
+
+    // The owner approves in the space; the app syncs it.
+    put(
+        "tools.umbrae.private.approval",
+        "3mbaaaaaaaaa2",
+        json!({"$type": "tools.umbrae.private.approval", "subject": f, "createdAt": "2026-12-03T00:01:00.000Z"}),
+    )
+    .await;
+    let space_ref = locus_umbrae::umbrae_core::SpaceRef::parse(&space).unwrap();
+    crate::spaces::appsync::sync(&h.state, &space_ref, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        access(&f_jwt).await,
+        json!({"state": "allowed", "following": true})
+    );
+    assert_eq!(access(&x_jwt).await["state"], "none");
+    let (_, v) = call("listRequests", &o_jwt, String::new(), None).await;
+    assert_eq!(v["requests"], json!([]), "the approval answered it: {v}");
+    let (_, v) = call(
+        "getAdmitting",
+        &f_jwt,
+        format!("?actors={o}&actors={o}"),
+        None,
+    )
+    .await;
+    assert_eq!(v["admitting"], json!([o]));
+    let (_, v) = call("getAdmitting", &x_jwt, format!("?actors={o}"), None).await;
+    assert_eq!(v["admitting"], json!([]));
+
+    // Unfollowing: the approval no longer counts, and the owner is told
+    // which key to delete.
+    let (st, v) = call("unfollow", &f_jwt, String::new(), Some(json!({"actor": o}))).await;
+    assert_eq!(
+        (st, v),
+        (StatusCode::OK, json!({"state": "none", "following": false}))
+    );
+    let (_, v) = call("listRequests", &o_jwt, String::new(), None).await;
+    assert_eq!(
+        v["departures"],
+        json!([{"did": f, "approvals": ["3mbaaaaaaaaa2"]}]),
+        "{v}"
+    );
+    // Asking again doesn't bring the old approval back.
+    call(
+        "requestFollow",
+        &f_jwt,
+        String::new(),
+        Some(json!({"actor": o})),
+    )
+    .await;
+    assert_eq!(access(&f_jwt).await["state"], "requested");
+
+    // Unregistered: the account isn't served here.
+    call("unregister", &o_jwt, String::new(), Some(json!({}))).await;
+    let (st, v) = call("getAccess", &f_jwt, format!("?actor={o}"), None).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("AccountNotFound"))
+    );
+}

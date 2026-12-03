@@ -90,7 +90,9 @@ const NOTHING: MemberAccess = MemberAccess {
 ///   write;
 /// - with no account, only this app's own client reads, never writes;
 /// - a labeler space (`tools.umbrae.labeler` at `self`) is read only by
-///   this app's client.
+///   this app's client;
+/// - a private space (`tools.umbrae.private` at `self`) by its owner's
+///   rules ([`super::private::check_access`]).
 ///
 /// Anything else gets nothing.
 pub async fn check_access_answer(
@@ -129,6 +131,9 @@ pub async fn check_access_answer(
             })
         }
         ("tools.umbrae.labeler", "self") if repo.is_none() => Ok(app_read),
+        ("tools.umbrae.private", "self") => {
+            super::private::check_access(s, space.authority(), repo, own_client).await
+        }
         _ => Ok(NOTHING),
     }
 }

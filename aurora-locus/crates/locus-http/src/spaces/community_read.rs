@@ -106,6 +106,14 @@ impl Ctx {
     }
 }
 
+impl Ctx {
+    /// Whether `owner` hidden-blocks `did`, by the block space it handed
+    /// over.
+    pub fn hides(&self, owner: &str, did: &str) -> bool {
+        self.hidden.get(owner).is_some_and(|s| s.contains(did))
+    }
+}
+
 impl ViewContext for Ctx {
     fn is_active(&self, did: &str) -> Tri {
         match self.active.get(did) {

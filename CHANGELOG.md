@@ -129,6 +129,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   applied; join requests to moderators, invitations with where they
   stand, and approvals. `updateSeen` moves a member's seenAt forward, and
   `putPreferences` keeps its new-post level for 7 days.
+- The Umbrae app serves private accounts: `tools.umbrae.private.register`
+  and `unregister` (it syncs the owner's private space on its own
+  attestation), `requestFollow`, `withdrawRequest`, `unfollow`,
+  `listRequests` (with the approvals an unfollow left behind), `getAccess`
+  and `getAdmitting`, and answers `checkAccess` for private spaces: write
+  only for an account that passes the owner's rules. The rules use the
+  owner's approvals, public follows and blocks from the AppView, and
+  hidden blocks; an input it can't get, and `#list`, grant nothing.
 - The Umbrae app answers `tools.umbrae.feed.getFeedSkeleton` for its
   communities' feed generators that name it: the community's posts the
   viewer may see, newest first, or only its video posts for a video feed.

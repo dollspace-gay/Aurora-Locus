@@ -28,6 +28,16 @@ const NS: &str = "tools.umbrae.community.";
 /// The hidden profile reads, served alongside.
 const PROFILE: &str = "tools.umbrae.actor.getProfile";
 const PROFILE_BLOB: &str = "tools.umbrae.actor.getProfileBlob";
+/// Private accounts, served alongside.
+const PRIVATE: &str = "tools.umbrae.private.";
+const PRIVATE_QUERIES: &[&str] = &["getAccess", "listRequests", "getAdmitting"];
+const PRIVATE_PROCEDURES: &[&str] = &[
+    "register",
+    "unregister",
+    "requestFollow",
+    "withdrawRequest",
+    "unfollow",
+];
 /// Notifications, served alongside.
 const NOTIFY_LIST: &str = "tools.umbrae.notification.listNotifications";
 const NOTIFY_UNREAD: &str = "tools.umbrae.notification.getUnreadCount";
@@ -153,6 +163,24 @@ async fn answer(
             return super::profile::get_profile_blob(s, caller, params(uri)?).await;
         }
         _ if lxm == PROFILE => super::profile::get_profile(s, caller, params(uri)?).await,
+        _ if lxm.starts_with(PRIVATE) => {
+            use super::private as pv;
+            match lxm.strip_prefix(PRIVATE).unwrap_or_default() {
+                "register" => pv::register(s, caller).await,
+                "unregister" => pv::unregister(s, caller).await,
+                "getAccess" => pv::get_access(s, caller, params(uri)?).await,
+                "requestFollow" => pv::request_follow(s, caller, input(body)?).await,
+                "withdrawRequest" => pv::withdraw_request(s, caller, input(body)?).await,
+                "unfollow" => pv::unfollow(s, caller, input(body)?).await,
+                "listRequests" => pv::list_requests(s, caller, params(uri)?).await,
+                "getAdmitting" => pv::get_admitting(s, caller, uri).await,
+                _ => Err(XrpcError::new(
+                    StatusCode::NOT_IMPLEMENTED,
+                    "MethodNotImplemented",
+                    "Method Not Implemented",
+                )),
+            }
+        }
         _ if lxm == NOTIFY_LIST => {
             super::notifications::list_notifications(s, caller, uri, params(uri)?).await
         }
@@ -647,6 +675,18 @@ async fn register_space(s: &Arc<AppState>, caller: &str, p: KeyParam) -> XrpcRes
     }
 }
 
+fn private_routes() -> axum::Router<Arc<AppState>> {
+    use axum::routing::{get, post};
+    let mut r = axum::Router::new();
+    for m in PRIVATE_QUERIES {
+        r = r.route(&format!("/xrpc/{PRIVATE}{m}"), get(handle));
+    }
+    for m in PRIVATE_PROCEDURES {
+        r = r.route(&format!("/xrpc/{PRIVATE}{m}"), post(handle));
+    }
+    r
+}
+
 pub fn routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::{get, post};
     let mut r = axum::Router::new();
@@ -664,4 +704,5 @@ pub fn routes() -> axum::Router<Arc<AppState>> {
         .route(&format!("/xrpc/{NOTIFY_UNREAD}"), get(handle))
         .route(&format!("/xrpc/{NOTIFY_SEEN}"), post(handle))
         .route(&format!("/xrpc/{NOTIFY_PREFS}"), post(handle))
+        .merge(private_routes())
 }

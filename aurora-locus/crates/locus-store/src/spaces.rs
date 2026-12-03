@@ -2557,3 +2557,228 @@ impl Store {
         )
     }
 }
+
+// ---------------------------------------------------------------- the Umbrae app's private accounts
+
+impl Store {
+    /// Notes that the app serves `did`'s private space.
+    pub async fn register_umbrae_private(&self, did: &str) -> CoreResult<()> {
+        on_pool!(
+            self,
+            format!(
+                "INSERT INTO umbrae_private_account (did, registered_at) VALUES ($1, {PG_NOW_MS}) \
+                 ON CONFLICT (did) DO NOTHING"
+            ),
+            |q, ex| sqlx::query(q)
+                .bind(did)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// Forgets a private account: its registration, its requests and
+    /// unfollows, and its follow rows.
+    pub async fn unregister_umbrae_private(&self, did: &str) -> CoreResult<()> {
+        let mut tx = self.begin().await?;
+        for table in [
+            "umbrae_private_account WHERE did = $1",
+            "umbrae_follow_request WHERE owner = $1",
+            "umbrae_unfollow WHERE owner = $1",
+            "umbrae_follow_approved WHERE owner = $1",
+        ] {
+            on_tx!(&mut tx, format!("DELETE FROM {table}"), |q, ex| {
+                sqlx::query(q)
+                    .bind(did)
+                    .execute(ex)
+                    .await
+                    .map(|_| ())
+                    .map_err(db_err)
+            })?;
+        }
+        tx.commit().await
+    }
+
+    /// The private accounts the app serves, of `dids`.
+    pub async fn umbrae_private_among(&self, dids: &[String]) -> CoreResult<Vec<String>> {
+        let mut out = Vec::new();
+        for d in dids {
+            if self.umbrae_private_registered(d).await? {
+                out.push(d.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// A pending follow request's time, if there is one.
+    pub async fn follow_request(&self, owner: &str, did: &str) -> CoreResult<Option<i64>> {
+        on_pool!(
+            self,
+            "SELECT at FROM umbrae_follow_request WHERE owner = $1 AND did = $2",
+            |q, ex| sqlx::query_scalar(q)
+                .bind(owner)
+                .bind(did)
+                .fetch_optional(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Takes a follow request, now; and, for an account that unfollowed,
+    /// notes that it asked again.
+    pub async fn put_follow_request(&self, owner: &str, did: &str, now: i64) -> CoreResult<()> {
+        let mut tx = self.begin().await?;
+        on_tx!(
+            &mut tx,
+            "INSERT INTO umbrae_follow_request (owner, did, at) VALUES ($1, $2, $3) \
+             ON CONFLICT (owner, did) DO NOTHING",
+            |q, ex| sqlx::query(q)
+                .bind(owner)
+                .bind(did)
+                .bind(now)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )?;
+        on_tx!(
+            &mut tx,
+            "UPDATE umbrae_unfollow SET state = 'requested', at = $3 WHERE owner = $1 AND did = $2",
+            |q, ex| sqlx::query(q)
+                .bind(owner)
+                .bind(did)
+                .bind(now)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )?;
+        tx.commit().await
+    }
+
+    /// Drops a pending request. With `stand`, an account that had
+    /// unfollowed and asked again stands unfollowed once more.
+    pub async fn drop_follow_request(
+        &self,
+        owner: &str,
+        did: &str,
+        stand: bool,
+    ) -> CoreResult<bool> {
+        let mut tx = self.begin().await?;
+        let dropped = on_tx!(
+            &mut tx,
+            "DELETE FROM umbrae_follow_request WHERE owner = $1 AND did = $2",
+            |q, ex| sqlx::query(q)
+                .bind(owner)
+                .bind(did)
+                .execute(ex)
+                .await
+                .map(|r| r.rows_affected() == 1)
+                .map_err(db_err)
+        )?;
+        if stand && dropped {
+            on_tx!(
+                &mut tx,
+                "UPDATE umbrae_unfollow SET state = 'standing' WHERE owner = $1 AND did = $2",
+                |q, ex| sqlx::query(q)
+                    .bind(owner)
+                    .bind(did)
+                    .execute(ex)
+                    .await
+                    .map(|_| ())
+                    .map_err(db_err)
+            )?;
+        }
+        tx.commit().await?;
+        Ok(dropped)
+    }
+
+    /// Records an unfollow, now: it stands until the account asks again,
+    /// and any pending request goes.
+    pub async fn put_unfollow(&self, owner: &str, did: &str, now: i64) -> CoreResult<()> {
+        let mut tx = self.begin().await?;
+        on_tx!(
+            &mut tx,
+            "INSERT INTO umbrae_unfollow (owner, did, state, at) VALUES ($1, $2, 'standing', $3) \
+             ON CONFLICT (owner, did) DO UPDATE SET state = 'standing', at = excluded.at",
+            |q, ex| sqlx::query(q)
+                .bind(owner)
+                .bind(did)
+                .bind(now)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )?;
+        on_tx!(
+            &mut tx,
+            "DELETE FROM umbrae_follow_request WHERE owner = $1 AND did = $2",
+            |q, ex| sqlx::query(q)
+                .bind(owner)
+                .bind(did)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )?;
+        tx.commit().await
+    }
+
+    /// An owner's unfollows: (account, state, at).
+    pub async fn unfollows(&self, owner: &str) -> CoreResult<Vec<(String, String, i64)>> {
+        on_pool!(
+            self,
+            "SELECT did, state, at FROM umbrae_unfollow WHERE owner = $1",
+            |q, ex| sqlx::query_as(q)
+                .bind(owner)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// An owner's pending requests, oldest first: (account, at).
+    pub async fn follow_requests(&self, owner: &str) -> CoreResult<Vec<(String, i64)>> {
+        on_pool!(
+            self,
+            "SELECT did, at FROM umbrae_follow_request WHERE owner = $1 ORDER BY at, did",
+            |q, ex| sqlx::query_as(q)
+                .bind(owner)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Notes that an approval counted for a requester: its request goes,
+    /// and it gets a follow-approved row.
+    pub async fn approve_follow_request(&self, owner: &str, did: &str, now: i64) -> CoreResult<()> {
+        let mut tx = self.begin().await?;
+        on_tx!(
+            &mut tx,
+            "DELETE FROM umbrae_follow_request WHERE owner = $1 AND did = $2",
+            |q, ex| sqlx::query(q)
+                .bind(owner)
+                .bind(did)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )?;
+        on_tx!(
+            &mut tx,
+            "INSERT INTO umbrae_follow_approved (owner, did, at) VALUES ($1, $2, $3) \
+             ON CONFLICT (owner, did) DO UPDATE SET at = excluded.at",
+            |q, ex| sqlx::query(q)
+                .bind(owner)
+                .bind(did)
+                .bind(now)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )?;
+        tx.commit().await
+    }
+}
