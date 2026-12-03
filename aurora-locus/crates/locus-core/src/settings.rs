@@ -288,7 +288,7 @@ pub static REGISTRY: &[Def] = &[
         key: "umbrae.app",
         kind: Kind::Bool,
         default: "false",
-        env: None,
+        env: Some("LOCUS_UMBRAE_APP"),
         description: "Run Locus as an Umbrae app: the service (`#umbrae_app` on this PDS's DID) that Umbrae communities and private accounts can name to manage their spaces.",
     },
     Def {

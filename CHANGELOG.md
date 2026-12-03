@@ -93,7 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `aurora-locus umbrae community put|member|list` (and the admin
   endpoints `admin.putCommunity`, `admin.setCommunityMember`,
   `admin.listCommunities`): an operator creates and changes the Umbrae
-  app's communities and names their members and moderators.
+  app's communities and names their members and moderators. The
+  `umbrae.app` setting can be seeded from `LOCUS_UMBRAE_APP`.
 - The Umbrae app serves the community membership methods
   (`tools.umbrae.community.getCommunity`, `listMyCommunities`, `join`,
   `leave`, `listMembers`, `decide`, `invite`, `remove`,
