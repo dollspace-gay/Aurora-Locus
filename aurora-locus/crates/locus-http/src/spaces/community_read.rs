@@ -32,7 +32,7 @@ use crate::state::AppState;
 type Map = BTreeMap<String, D>;
 
 /// The collections `listRecords` serves.
-const LISTED: &[&str] = &[
+pub(crate) const LISTED: &[&str] = &[
     "tools.umbrae.feed",
     "tools.umbrae.feedGenerator",
     "tools.umbrae.list",
@@ -85,6 +85,9 @@ impl ViewContext for Ctx {
 
 /// One community, for one viewer.
 pub(crate) struct View {
+    pub cref: CommunityRef,
+    /// The viewer's role, if a member.
+    pub role: Option<locus_umbrae::umbrae::community::Role>,
     pub viewer: String,
     pub states: HashMap<SpaceRef, SpaceState>,
     pub records: Vec<Rec>,
@@ -192,7 +195,16 @@ impl View {
                 access::hidden_blocks(&blocks, entries.iter().map(|(u, m)| (u, m))),
             );
         }
+        let role = members.iter().find(|(d, _)| d == viewer).map(|(_, st)| {
+            if st.role == "writer" {
+                locus_umbrae::umbrae::community::Role::Writer
+            } else {
+                locus_umbrae::umbrae::community::Role::Reader
+            }
+        });
         Ok(Self {
+            cref,
+            role,
             viewer: viewer.to_owned(),
             states,
             records,
@@ -227,7 +239,7 @@ impl View {
 /// The community `key` names, as `caller` may read it: missing, or
 /// unlisted to a non-member, is `CommunityNotFound`; listed to a
 /// non-member, `NotAllowed`.
-async fn readable(s: &AppState, key: &str, caller: &str) -> XrpcResult<Community> {
+pub(crate) async fn readable(s: &AppState, key: &str, caller: &str) -> XrpcResult<Community> {
     let not_found = || XrpcError::named("CommunityNotFound", "Community not found");
     if CommunityRef::new(&app::service_ref(s), key).is_err() {
         return Err(XrpcError::invalid_request("invalid community key"));
@@ -248,7 +260,7 @@ async fn readable(s: &AppState, key: &str, caller: &str) -> XrpcResult<Community
 }
 
 /// The app's cursor secret, made on first use.
-async fn cursor_secret(s: &AppState) -> XrpcResult<Vec<u8>> {
+pub(crate) async fn cursor_secret(s: &AppState) -> XrpcResult<Vec<u8>> {
     if let Some(b) = s.store.get_secret(CURSOR_SECRET, &s.master_key).await? {
         return Ok(b.to_vec());
     }

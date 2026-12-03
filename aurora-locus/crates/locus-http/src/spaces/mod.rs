@@ -9,6 +9,7 @@ pub mod app;
 pub mod appsync;
 pub mod authorize;
 pub mod community;
+pub mod community_posts;
 pub mod community_read;
 pub mod handoff;
 pub mod host;

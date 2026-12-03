@@ -117,6 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refers to, fetched from its holder's host). Visibility follows the
   writers' current roles, the spaces' policies and hidden blocks, checked
   on every call.
+- The Umbrae app serves community posts: `getTimeline` (one community or
+  all the caller's, posts and reposts), `getFeedPosts` and `getRecords`,
+  as post views with the community's counts, reply context (roots derived
+  along the parents it holds, with placeholders and block notices),
+  quotes, the viewer's like, repost and reply state, feeds and reply
+  gates. A root's threadgate refuses replies at display time.
 
 ### Security
 

@@ -2474,3 +2474,201 @@ async fn the_app_serves_community_records_to_members() {
         (StatusCode::BAD_REQUEST, Some("BlobNotFound"))
     );
 }
+
+/// Community posts: the timeline and getRecords serve post views with
+/// counts and reply context from every writer's space; a threadgate on the
+/// root refuses a reply at display time.
+#[tokio::test]
+async fn the_app_serves_community_posts() {
+    let h = harness(false).await;
+    h.state
+        .settings
+        .set("umbrae.app", json!(true), "test")
+        .await
+        .unwrap();
+    let (_, metadata) = h
+        .call("GET", "/umbrae/client-metadata.json", None, None)
+        .await;
+    let (_, jwks) = h.call("GET", "/umbrae/jwks.json", None, None).await;
+    let client_id = crate::spaces::app::client_id(&h.state);
+    h.state.oauth_clients.seed(&client_id, metadata.clone());
+    h.state
+        .oauth_clients
+        .seed(metadata["jwks_uri"].as_str().unwrap(), jwks);
+    let app = crate::spaces::app::service_ref(&h.state);
+    let community = club("club", "open", true, &app);
+    let skey = community.skey.clone();
+    h.state.store.put_community(&community).await.unwrap();
+    let (a, a_jwt) = account(&h, "posta").await;
+    let (b, b_jwt) = account(&h, "postb").await;
+    let (r, r_jwt) = account(&h, "postr").await;
+    for (did, role) in [(&a, "writer"), (&b, "writer"), (&r, "reader")] {
+        h.state
+            .store
+            .put_community_member("club", did, role, false)
+            .await
+            .unwrap();
+    }
+    let mut spaces = Vec::new();
+    for (did, jwt) in [(&a, &a_jwt), (&b, &b_jwt)] {
+        let (st, v) = h
+            .post(
+                "com.atproto.space.createSpace",
+                Some(jwt),
+                json!({"spaceType": "tools.umbrae.space", "skey": skey, "policy": {
+                    "$type": "com.atproto.managedspace.policy", "managingApp": app, "publishPolicy": true}}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        spaces.push((
+            did.clone(),
+            jwt.clone(),
+            v["space"].as_str().unwrap().to_owned(),
+        ));
+    }
+    let write = |i: usize, collection: &str, rkey: Option<&str>, record: Value| {
+        let (did, jwt, space) = spaces[i].clone();
+        let mut body =
+            json!({"space": space, "repo": did, "collection": collection, "record": record});
+        if let Some(k) = rkey {
+            body["rkey"] = json!(k);
+        }
+        let h = &h;
+        async move {
+            let (st, v) = h
+                .post("com.atproto.space.createRecord", Some(&jwt), body)
+                .await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+            (
+                v["uri"].as_str().unwrap().to_owned(),
+                v["cid"].as_str().unwrap().to_owned(),
+            )
+        }
+    };
+    let (p1, p1_cid) = write(
+        0,
+        "tools.umbrae.post",
+        Some("3mbaaaaaaaaa2"),
+        json!({"$type": "tools.umbrae.post", "text": "hello", "createdAt": "2026-12-02T00:00:00.000Z"}),
+    )
+    .await;
+    let strong = json!({"uri": p1, "cid": p1_cid});
+    let (reply, _) = write(
+        1,
+        "tools.umbrae.post",
+        None,
+        json!({"$type": "tools.umbrae.post", "text": "hi back", "createdAt": "2026-12-02T00:01:00.000Z",
+               "reply": {"root": strong, "parent": strong}}),
+    )
+    .await;
+    let (like, _) = write(
+        1,
+        "tools.umbrae.like",
+        None,
+        json!({"$type": "tools.umbrae.like", "subject": strong, "createdAt": "2026-12-02T00:02:00.000Z"}),
+    )
+    .await;
+    let sync_all = || {
+        let (h, spaces) = (&h, spaces.clone());
+        async move {
+            for (_, _, space) in spaces {
+                let space = locus_umbrae::umbrae_core::SpaceRef::parse(&space).unwrap();
+                crate::spaces::appsync::sync(&h.state, &space, false)
+                    .await
+                    .unwrap();
+            }
+        }
+    };
+    for (_, jwt, _) in &spaces {
+        let (st, v, _) = app_call(
+            &h,
+            "tools.umbrae.community.registerSpace",
+            jwt,
+            "",
+            Some(json!({"key": "club"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+    }
+    sync_all().await;
+
+    let timeline = |jwt: &str| {
+        let (h, jwt) = (&h, jwt.to_owned());
+        async move {
+            let (st, v, _) = app_call(
+                h,
+                "tools.umbrae.community.getTimeline",
+                &jwt,
+                "?key=club",
+                None,
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+            v
+        }
+    };
+    let v = timeline(&r_jwt).await;
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{v}");
+    assert_eq!(
+        items[0]["post"]["record"]["uri"],
+        json!(reply),
+        "newest first"
+    );
+    assert_eq!(
+        items[0]["post"]["reply"]["parent"]["$type"],
+        "tools.umbrae.community.defs#embeddedPost"
+    );
+    let root = &items[1]["post"];
+    assert_eq!(root["record"]["uri"], json!(p1));
+    assert_eq!(
+        (root["replyCount"].as_i64(), root["likeCount"].as_i64()),
+        (Some(1), Some(1))
+    );
+    assert_eq!(
+        root["viewer"]["replyDisabled"], true,
+        "a reader doesn't reply"
+    );
+    let v = timeline(&b_jwt).await;
+    assert_eq!(v["items"][1]["post"]["viewer"]["like"], json!(like));
+    assert_eq!(v["items"][1]["post"]["viewer"]["replyDisabled"], false);
+
+    let (st, v, _) = app_call(
+        &h,
+        "tools.umbrae.community.getRecords",
+        &r_jwt,
+        &format!("?uris={}&uris={}&uris=nope", q(&p1), q(&like)),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let recs = v["records"].as_array().unwrap();
+    assert_eq!(
+        recs[0]["$type"], "tools.umbrae.community.defs#postView",
+        "{v}"
+    );
+    assert_eq!(
+        recs[1]["$type"], "tools.umbrae.private.getRecords#record",
+        "{v}"
+    );
+    assert_eq!(
+        recs[2],
+        json!({"$type": "tools.umbrae.private.getRecords#notFound", "uri": "nope"})
+    );
+
+    // The root's author gates it to nobody: the reply is refused.
+    write(
+        0,
+        "tools.umbrae.threadgate",
+        Some("3mbaaaaaaaaa2"),
+        json!({"$type": "tools.umbrae.threadgate", "post": p1, "allow": [], "createdAt": "2026-12-02T00:03:00.000Z"}),
+    )
+    .await;
+    sync_all().await;
+    let v = timeline(&b_jwt).await;
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{v}");
+    assert_eq!(items[0]["post"]["replyCount"], 0);
+    assert_eq!(items[0]["post"]["viewer"]["replyDisabled"], true);
+    assert_eq!(items[0]["post"]["replyGate"], json!({"allow": []}));
+}

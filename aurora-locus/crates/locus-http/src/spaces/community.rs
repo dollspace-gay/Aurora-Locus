@@ -35,6 +35,9 @@ const QUERIES: &[&str] = &[
     "listMembers",
     "listRecords",
     "getBlob",
+    "getRecords",
+    "getTimeline",
+    "getFeedPosts",
 ];
 const PROCEDURES: &[&str] = &[
     "join",
@@ -135,6 +138,9 @@ async fn answer(
     let v = match lxm.strip_prefix(NS).unwrap_or_default() {
         "getBlob" => return read::get_blob(s, caller, params(uri)?).await,
         "listRecords" => read::list_records(s, caller, params(uri)?).await,
+        "getRecords" => super::community_posts::get_records(s, caller, uri).await,
+        "getTimeline" => super::community_posts::get_timeline(s, caller, params(uri)?).await,
+        "getFeedPosts" => super::community_posts::get_feed_posts(s, caller, params(uri)?).await,
         "getCommunity" => get_community(s, caller, params(uri)?).await,
         "listMyCommunities" => list_my_communities(s, caller, params(uri)?).await,
         "listMembers" => list_members(s, caller, params(uri)?).await,
