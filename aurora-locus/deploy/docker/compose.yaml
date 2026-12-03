@@ -16,8 +16,8 @@ name: aurora-locus
 
 services:
   locus:
-    # 0.2 follows the 0.2.x patch releases; pin 0.2.0 for no updates.
-    image: ${LOCUS_IMAGE:-ghcr.io/dollspace-gay/aurora-locus:0.2}
+    # 0.3 follows the 0.3.x patch releases; pin 0.3.0 for no updates.
+    image: ${LOCUS_IMAGE:-ghcr.io/dollspace-gay/aurora-locus:0.3}
     restart: unless-stopped
     env_file: [locus.env]
     volumes:
