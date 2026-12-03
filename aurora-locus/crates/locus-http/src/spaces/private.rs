@@ -140,64 +140,63 @@ struct Graph {
 async fn graph(s: &AppState, owner: &str, others: &[String]) -> Graph {
     let mut g = Graph::default();
     let others: Vec<&String> = others.iter().filter(|o| o.as_str() != owner).collect();
-    if others.is_empty() {
-        return g;
-    }
     let Some((base, _)) = crate::pipethrough::appview(s) else {
         return g;
     };
     let Ok(client) = crate::pipethrough::client(s, false) else {
         return g;
     };
-    let mut query = vec![("actor", owner.to_owned())];
-    query.extend(others.iter().map(|o| ("others", (*o).clone())));
-    let res = client
-        .get(format!(
-            "{}/xrpc/app.bsky.graph.getRelationships",
-            base.trim_end_matches('/')
-        ))
-        .query(&query)
-        .timeout(std::time::Duration::from_secs(10))
-        .send()
-        .await;
-    let Ok(res) = res else { return g };
-    if !res.status().is_success() {
-        return g;
-    }
-    let Ok(v) = res.json::<Value>().await else {
-        return g;
-    };
-    for r in v["relationships"].as_array().into_iter().flatten() {
-        let Some(did) = r["did"].as_str() else {
-            continue;
-        };
-        if r.get("notFound").is_some_and(|n| n == true) {
+    // getRelationships takes at most 30 others.
+    for chunk in others.chunks(30) {
+        let mut query = vec![("actor", owner.to_owned())];
+        query.extend(chunk.iter().map(|o| ("others", (*o).clone())));
+        let res = client
+            .get(format!(
+                "{}/xrpc/app.bsky.graph.getRelationships",
+                base.trim_end_matches('/')
+            ))
+            .query(&query)
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await;
+        let Ok(res) = res else { continue };
+        if !res.status().is_success() {
             continue;
         }
-        let has = |k: &str| {
-            if r.get(k).is_some_and(|v| v.is_string()) {
-                Tri::Yes
-            } else {
-                Tri::No
+        let Ok(v) = res.json::<Value>().await else {
+            continue;
+        };
+        for r in v["relationships"].as_array().into_iter().flatten() {
+            let Some(did) = r["did"].as_str() else {
+                continue;
+            };
+            if r.get("notFound").is_some_and(|n| n == true) {
+                continue;
             }
-        };
-        let (o, d) = (owner.to_owned(), did.to_owned());
-        g.follows.insert((o.clone(), d.clone()), has("following"));
-        g.follows.insert((d.clone(), o.clone()), has("followedBy"));
-        let blocked = if has("blocking") == Tri::Yes || has("blockedBy") == Tri::Yes {
-            Tri::Yes
-        } else {
-            Tri::No
-        };
-        let listed = if has("blockingByList") == Tri::Yes || has("blockedByList") == Tri::Yes {
-            Tri::Yes
-        } else {
-            Tri::No
-        };
-        g.blocks.insert((o.clone(), d.clone()), blocked);
-        g.blocks.insert((d.clone(), o.clone()), blocked);
-        g.list_blocks.insert((o.clone(), d.clone()), listed);
-        g.list_blocks.insert((d, o), listed);
+            let has = |k: &str| {
+                if r.get(k).is_some_and(Value::is_string) {
+                    Tri::Yes
+                } else {
+                    Tri::No
+                }
+            };
+            let either = |a: Tri, b: Tri| {
+                if a == Tri::Yes || b == Tri::Yes {
+                    Tri::Yes
+                } else {
+                    Tri::No
+                }
+            };
+            let (o, d) = (owner.to_owned(), did.to_owned());
+            g.follows.insert((o.clone(), d.clone()), has("following"));
+            g.follows.insert((d.clone(), o.clone()), has("followedBy"));
+            // Who blocks whom: (blocker, blocked).
+            g.blocks.insert((o.clone(), d.clone()), has("blocking"));
+            g.blocks.insert((d.clone(), o.clone()), has("blockedBy"));
+            let listed = either(has("blockingByList"), has("blockedByList"));
+            g.list_blocks.insert((o.clone(), d.clone()), listed);
+            g.list_blocks.insert((d, o), listed);
+        }
     }
     g
 }
@@ -271,16 +270,27 @@ impl ViewContext for Inputs {
         self.ctx.is_active(did)
     }
 
-    /// Hidden blocks the app holds, and public blocks from the AppView.
+    /// Either way: hidden blocks the app holds, and public blocks from the
+    /// AppView.
     fn blocked(&self, a: &str, b: &str) -> Tri {
-        if a == b || self.ctx.blocked(a, b) == Tri::Yes {
-            return if a == b { Tri::No } else { Tri::Yes };
+        if a == b {
+            return Tri::No;
         }
-        self.graph
-            .blocks
-            .get(&(a.to_owned(), b.to_owned()))
-            .copied()
-            .unwrap_or(Tri::Unknown)
+        if self.ctx.blocked(a, b) == Tri::Yes {
+            return Tri::Yes;
+        }
+        let way = |x: &str, y: &str| {
+            self.graph
+                .blocks
+                .get(&(x.to_owned(), y.to_owned()))
+                .copied()
+                .unwrap_or(Tri::Unknown)
+        };
+        match (way(a, b), way(b, a)) {
+            (Tri::Yes, _) | (_, Tri::Yes) => Tri::Yes,
+            (Tri::No, Tri::No) => Tri::No,
+            _ => Tri::Unknown,
+        }
     }
 }
 
@@ -397,7 +407,7 @@ pub(crate) async fn request_follow(s: &AppState, caller: &str, p: ActorParam) ->
     if i.hidden_blocks(caller) {
         return Err(XrpcError::named("BlockedByActor", "The account blocks you"));
     }
-    if i.graph.blocks.get(&(o.did.clone(), caller.to_owned())) == Some(&Tri::Yes) {
+    if ViewContext::blocked(&i, &o.did, caller) == Tri::Yes && !i.hidden_blocks(caller) {
         return Err(XrpcError::named(
             "NotAllowed",
             "A block stands between you and this account",
@@ -576,4 +586,513 @@ pub(crate) async fn check_access(
         read: false,
         write: allowed(&o, r, &i),
     })
+}
+
+// ---------------------------------------------------------------- reading
+
+use locus_umbrae::umbrae::app as uapp;
+use locus_umbrae::umbrae::private::PrivateRead;
+use locus_umbrae::umbrae::space::private_uri;
+use locus_umbrae::umbrae_lexicons::{PrivatePost, Target};
+
+const RECORD: &str = "tools.umbrae.private.getRecords#record";
+const NOT_FOUND: &str = "tools.umbrae.private.getRecords#notFound";
+const DEFS: &str = "tools.umbrae.community.defs";
+
+/// One private account's space, read for one viewer.
+pub(crate) struct PView {
+    pub o: Owner,
+    i: Inputs,
+    viewer: String,
+}
+
+impl PView {
+    /// `owner_did`'s space for `viewer`, with the rules' inputs for the
+    /// viewer and every author in it.
+    pub async fn load(s: &AppState, owner_did: &str, viewer: &str) -> XrpcResult<Option<Self>> {
+        let Some(o) = owner(s, owner_did).await? else {
+            return Ok(None);
+        };
+        let mut others: BTreeSet<String> = o
+            .records
+            .iter()
+            .map(|(u, _, _)| u.author().to_owned())
+            .collect();
+        others.insert(viewer.to_owned());
+        let others: Vec<String> = others.into_iter().collect();
+        let i = Inputs::load(s, &o, &others).await?;
+        Ok(Some(Self {
+            o,
+            i,
+            viewer: viewer.to_owned(),
+        }))
+    }
+
+    fn rec(&self, uri: &SpaceRecordUri) -> Option<&(SpaceRecordUri, Map, i64)> {
+        self.o.records.iter().find(|(u, _, _)| u == uri)
+    }
+
+    fn held(&self, uri: &SpaceRecordUri) -> bool {
+        self.rec(uri).is_some()
+    }
+
+    pub fn read(&self, uri: &SpaceRecordUri) -> PrivateRead {
+        if !self.held(uri) {
+            return PrivateRead::NotFound;
+        }
+        up::private_read(
+            Some(&self.viewer),
+            uri,
+            self.o.rules.as_ref(),
+            &self.i,
+            &self.i,
+        )
+    }
+
+    /// A held record as `#record`, its value redacted for the viewer.
+    fn record(&self, uri: &SpaceRecordUri) -> Option<Value> {
+        let (u, m, _) = self.rec(uri)?;
+        let value = uapp::redact_private_value(
+            m,
+            &self.o.space,
+            |x| self.held(x),
+            |x| self.read(x) == PrivateRead::Shown,
+        )?;
+        Some(
+            json!({"$type": RECORD, "uri": u.to_string(), "cid": cid_of(m),
+                    "author": u.author(), "value": locus_umbrae::drisl_to_json(&D::Map(value))}),
+        )
+    }
+
+    fn sort_at(&self, uri: &SpaceRecordUri) -> i64 {
+        self.rec(uri).map_or(0, |(_, m, seen)| {
+            let created = match m.get("createdAt") {
+                Some(D::Text(t)) => t.as_str(),
+                _ => "",
+            };
+            up::sort_at(created, *seen)
+        })
+    }
+
+    fn blocked_post(&self, uri: &SpaceRecordUri) -> Value {
+        let (v, a) = (self.viewer.as_str(), uri.author());
+        let way = |x: &str, y: &str| {
+            self.i
+                .graph
+                .blocks
+                .get(&(x.to_owned(), y.to_owned()))
+                .is_some_and(|t| *t == Tri::Yes)
+                || self.i.ctx.hides(x, y)
+        };
+        json!({"$type": format!("{DEFS}#blockedPost"), "uri": uri.to_string(), "blocked": true,
+               "author": {"did": a, "viewer": {"blockedBy": way(a, v), "blocking": way(v, a)}}})
+    }
+
+    /// What `getRecords` gives for one held URI.
+    fn item(&self, uri: &SpaceRecordUri) -> Option<Value> {
+        match self.read(uri) {
+            PrivateRead::Shown => self.record(uri),
+            PrivateRead::Blocked => Some(self.blocked_post(uri)),
+            _ => None,
+        }
+    }
+}
+
+/// The record's CID, as the synced copy holds it.
+fn cid_of(m: &Map) -> String {
+    let bytes = locus_umbrae::umbrae_core::drisl::encode(&D::Map(m.clone())).unwrap_or_default();
+    locus_umbrae::umbrae_core::drisl::record_cid(&bytes)
+        .map(|c| c.to_string())
+        .unwrap_or_default()
+}
+
+/// A URI in either form, as the private record it names.
+fn resolve(u: &str) -> Option<SpaceRecordUri> {
+    if let Ok(x) = SpaceRecordUri::parse(u) {
+        return Some(x);
+    }
+    let p = PublicUri::parse(u)?;
+    private_uri(&p).ok()
+}
+
+pub(crate) async fn get_records(
+    s: &AppState,
+    caller: &str,
+    uri: &axum::http::Uri,
+) -> XrpcResult<Value> {
+    let uris: Vec<String> = url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+        .filter(|(k, _)| k == "uris")
+        .map(|(_, v)| v.into_owned())
+        .collect();
+    if uris.len() > uapp::MAX_RECORDS {
+        return Err(XrpcError::invalid_request("at most 25 uris"));
+    }
+    let mut views: HashMap<String, Option<PView>> = HashMap::new();
+    let mut out = Vec::new();
+    for u in &uris {
+        let not_found = json!({"$type": NOT_FOUND, "uri": u});
+        let Some(x) = resolve(u) else {
+            out.push(not_found);
+            continue;
+        };
+        let owner_did = x.space().authority().to_owned();
+        if !views.contains_key(&owner_did) {
+            let v = PView::load(s, &owner_did, caller).await?;
+            views.insert(owner_did.clone(), v);
+        }
+        let item = views
+            .get(&owner_did)
+            .and_then(Option::as_ref)
+            .filter(|v| v.o.space == *x.space())
+            .and_then(|v| v.item(&x));
+        out.push(item.unwrap_or(not_found));
+    }
+    Ok(json!({ "records": out }))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ListRecordsParams {
+    actor: String,
+    collection: String,
+    limit: Option<i64>,
+    cursor: Option<String>,
+}
+
+pub(crate) async fn list_records(
+    s: &AppState,
+    caller: &str,
+    p: ListRecordsParams,
+) -> XrpcResult<Value> {
+    let limit = uapp::page_limit(p.limit)
+        .ok_or_else(|| XrpcError::invalid_request("limit must be 1 to 100"))?;
+    valid_did(&p.actor)?;
+    let v = PView::load(s, &p.actor, caller)
+        .await?
+        .ok_or_else(account_not_found)?;
+    if caller != p.actor {
+        let way = |x: &str, y: &str| {
+            v.i.graph
+                .blocks
+                .get(&(x.to_owned(), y.to_owned()))
+                .is_some_and(|t| *t == Tri::Yes)
+                || v.i.ctx.hides(x, y)
+        };
+        if way(&p.actor, caller) {
+            return Err(XrpcError::named("BlockedByActor", "The account blocks you"));
+        }
+        if way(caller, &p.actor) {
+            return Err(XrpcError::named("BlockedActor", "You block the account"));
+        }
+    }
+    let mut keys: Vec<&SpaceRecordUri> =
+        v.o.records
+            .iter()
+            .map(|(u, _, _)| u)
+            .filter(|u| u.author() == p.actor && u.collection() == p.collection)
+            .filter(|u| p.cursor.as_deref().is_none_or(|c| u.rkey() < c))
+            .collect();
+    keys.sort_by(|a, b| b.rkey().cmp(a.rkey()));
+    let mut records = Vec::new();
+    let mut last = None;
+    for u in keys {
+        if records.len() == limit {
+            break;
+        }
+        if v.read(u) == PrivateRead::Shown
+            && let Some(r) = v.record(u)
+        {
+            records.push(r);
+            last = Some(u.rkey().to_owned());
+        }
+    }
+    let mut out = json!({ "records": records });
+    if out["records"].as_array().is_some_and(|r| r.len() == limit)
+        && let Some(c) = last
+    {
+        out["cursor"] = json!(c);
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct BlobParams {
+    actor: String,
+    cid: String,
+}
+
+/// Whether a value refers to the blob `cid` anywhere in it.
+fn refers_to(v: &D, cid: &str) -> bool {
+    match v {
+        D::Link(c) => c.to_string() == cid,
+        D::Map(m) => m.values().any(|v| refers_to(v, cid)),
+        D::Array(a) => a.iter().any(|v| refers_to(v, cid)),
+        _ => false,
+    }
+}
+
+pub(crate) async fn get_blob(
+    s: &Arc<AppState>,
+    caller: &str,
+    p: BlobParams,
+) -> XrpcResult<axum::response::Response> {
+    let not_found = || XrpcError::named("BlobNotFound", "Blob not found");
+    let v = PView::load(s, &p.actor, caller)
+        .await?
+        .ok_or_else(not_found)?;
+    let seen = v.o.records.iter().any(|(u, m, _)| {
+        u.author() == p.actor
+            && refers_to(&D::Map(m.clone()), &p.cid)
+            && v.read(u) == PrivateRead::Shown
+    });
+    if !seen {
+        return Err(not_found());
+    }
+    super::community_read::fetch_blob(s, &v.o.space, &p.actor, &p.cid)
+        .await
+        .ok_or_else(not_found)
+}
+
+/// A held record's typed form.
+fn typed(u: &SpaceRecordUri, m: &Map) -> Option<PrivateRecord> {
+    validate_private_record(u, m).ok().flatten()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct InteractionsParams {
+    subject: String,
+    collection: Option<String>,
+    limit: Option<i64>,
+    cursor: Option<String>,
+}
+
+const INTERACTIONS: &str = "tools.umbrae.private.listInteractions";
+
+pub(crate) async fn list_interactions(
+    s: &AppState,
+    caller: &str,
+    p: InteractionsParams,
+) -> XrpcResult<Value> {
+    let limit = uapp::page_limit(p.limit)
+        .ok_or_else(|| XrpcError::invalid_request("limit must be 1 to 100"))?;
+    let not_found = || XrpcError::named("RecordNotFound", "Record not found");
+    let subject = resolve(&p.subject).ok_or_else(not_found)?;
+    let secret = super::community_read::cursor_secret(s).await?;
+    let after = match &p.cursor {
+        Some(c) => Some(
+            uapp::open_cursor(&secret, caller, INTERACTIONS, c)
+                .ok_or_else(|| XrpcError::invalid_request("malformed cursor"))?,
+        ),
+        None => None,
+    };
+    let v = PView::load(s, subject.space().authority(), caller)
+        .await?
+        .ok_or_else(not_found)?;
+    if v.o.space != *subject.space() || v.read(&subject) != PrivateRead::Shown {
+        return Err(not_found());
+    }
+    let node = Target::Hidden(subject.clone());
+    let is_held = |x: &SpaceRecordUri| v.held(x);
+    let same = |t: &Target| {
+        up::current_subject(&v.o.space, t, is_held)
+            == up::current_subject(&v.o.space, &node, is_held)
+    };
+    let mut candidates: Vec<(uapp::Position, Result<Value, Value>)> = Vec::new();
+    for (u, m, _) in &v.o.records {
+        if p.collection.as_deref().is_some_and(|c| c != u.collection()) {
+            continue;
+        }
+        let hit = match typed(u, m) {
+            Some(PrivateRecord::Post(post)) => {
+                post.reply.as_ref().is_some_and(|r| same(&r.parent.target))
+                    || post.quote.as_ref().is_some_and(|q| same(&q.target))
+            }
+            Some(PrivateRecord::Like(r) | PrivateRecord::Repost(r)) => same(&r.target),
+            _ => false,
+        };
+        if !hit {
+            continue;
+        }
+        let pos = uapp::Position {
+            sort_at_ms: v.sort_at(u),
+            uri: u.to_string(),
+        };
+        match v.read(u) {
+            PrivateRead::Shown => {
+                if let Some(r) = v.record(u) {
+                    candidates.push((pos, Ok(r)));
+                }
+            }
+            PrivateRead::Blocked if u.collection() == "app.bsky.feed.post" => {
+                candidates.push((pos, Err(v.blocked_post(u))));
+            }
+            _ => {}
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut blocked_seen = Vec::new();
+    let page = uapp::fill_page(
+        candidates
+            .into_iter()
+            .filter(|(pos, _)| after.as_ref().is_none_or(|c| pos.is_after(c)))
+            .map(|(pos, item)| match item {
+                Ok(r) => (pos, Some(r)),
+                Err(n) => {
+                    blocked_seen.push((pos.clone(), n));
+                    (pos, None)
+                }
+            }),
+        limit,
+        usize::MAX,
+    );
+    let floor = match &page.cursor {
+        Some(uapp::NextCursor::Plain(p) | uapp::NextCursor::Sealed(p)) => Some(p.clone()),
+        None => None,
+    };
+    let blocked: Vec<Value> = blocked_seen
+        .into_iter()
+        .filter(|(pos, _)| floor.as_ref().is_none_or(|f| !pos.is_after(f)))
+        .map(|(_, n)| n)
+        .collect();
+    let mut out = json!({ "records": page.items });
+    if !blocked.is_empty() {
+        out["blocked"] = json!(blocked);
+    }
+    if let Some(next) = page.cursor
+        && let Some(c) = uapp::cursor_string(&secret, caller, INTERACTIONS, &next)
+    {
+        out["cursor"] = json!(c);
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ThreadParams {
+    uri: String,
+    depth: Option<i64>,
+    parent_height: Option<i64>,
+}
+
+const THREAD: &str = "tools.umbrae.private.getPostThread";
+
+impl PView {
+    fn post(&self, u: &SpaceRecordUri) -> Option<PrivatePost> {
+        let (_, m, _) = self.rec(u)?;
+        match typed(u, m) {
+            Some(PrivateRecord::Post(p)) => Some(*p),
+            _ => None,
+        }
+    }
+
+    fn node_post(&self, u: &SpaceRecordUri) -> Value {
+        match self.read(u) {
+            PrivateRead::Shown => match self.record(u) {
+                Some(r) => json!({"$type": format!("{THREAD}#threadPost"), "record": r,
+                                  "sortAt": up::datetime_ms(self.sort_at(u))}),
+                None => json!({"$type": format!("{DEFS}#unavailablePost")}),
+            },
+            PrivateRead::Blocked => self.blocked_post(u),
+            _ => json!({"$type": format!("{DEFS}#unavailablePost")}),
+        }
+    }
+
+    fn parents(&self, u: &SpaceRecordUri, height: i64) -> Option<Value> {
+        if height == 0 {
+            return None;
+        }
+        let reply = self.post(u)?.reply?;
+        let parent = up::current_subject(&self.o.space, &reply.parent.target, |x| self.held(x))?;
+        match parent {
+            Target::Public(p) => Some(
+                json!({"post": {"$type": format!("{THREAD}#publicPost"), "uri": p.to_string()}}),
+            ),
+            Target::Hidden(h) => {
+                if !self.held(&h) {
+                    return Some(json!({"post": {"$type": format!("{DEFS}#unavailablePost")}}));
+                }
+                let mut node = json!({ "post": self.node_post(&h) });
+                if let Some(above) = self.parents(&h, height - 1) {
+                    node["parent"] = above;
+                }
+                Some(node)
+            }
+        }
+    }
+
+    fn replies(&self, node: &Target, depth: i64) -> (Vec<Value>, bool) {
+        if depth == 0 {
+            return (Vec::new(), false);
+        }
+        let mut children: Vec<&SpaceRecordUri> = self
+            .o
+            .records
+            .iter()
+            .map(|(u, _, _)| u)
+            .filter(|u| {
+                self.post(u)
+                    .is_some_and(|p| up::is_reply_to(&self.o.space, node, &p, |x| self.held(x)))
+            })
+            .collect();
+        children.sort_by_key(|u| (self.sort_at(u), u.to_string()));
+        let mut out = Vec::new();
+        let mut more = false;
+        for c in children {
+            let (sub, sub_more) = self.replies(&Target::Hidden(c.clone()), depth - 1);
+            let shown = self.read(c);
+            if shown == PrivateRead::NotFound && sub.is_empty() {
+                continue;
+            }
+            if out.len() == uapp::MAX_REPLIES_PER_NODE {
+                more = true;
+                break;
+            }
+            let mut n = json!({ "post": self.node_post(c) });
+            if !sub.is_empty() {
+                n["replies"] = json!(sub);
+            }
+            if sub_more {
+                n["moreReplies"] = json!(true);
+            }
+            out.push(n);
+        }
+        (out, more)
+    }
+}
+
+pub(crate) async fn get_post_thread(
+    s: &AppState,
+    caller: &str,
+    p: ThreadParams,
+) -> XrpcResult<Value> {
+    let (lo, hi, d) = uapp::THREAD_DEPTH;
+    let depth = uapp::bounded(p.depth, lo, hi, d)
+        .ok_or_else(|| XrpcError::invalid_request("depth must be 0 to 10"))?;
+    let (lo, hi, d) = uapp::THREAD_PARENT_HEIGHT;
+    let height = uapp::bounded(p.parent_height, lo, hi, d)
+        .ok_or_else(|| XrpcError::invalid_request("parentHeight must be 0 to 100"))?;
+    let not_found = || XrpcError::named("RecordNotFound", "Record not found");
+    let uri = resolve(&p.uri).ok_or_else(not_found)?;
+    let v = PView::load(s, uri.space().authority(), caller)
+        .await?
+        .ok_or_else(not_found)?;
+    if v.o.space != *uri.space() || v.post(&uri).is_none() {
+        return Err(not_found());
+    }
+    match v.read(&uri) {
+        PrivateRead::Shown => {}
+        PrivateRead::Blocked => return Ok(json!({"thread": {"post": v.blocked_post(&uri)}})),
+        _ => return Err(not_found()),
+    }
+    let mut node = json!({ "post": v.node_post(&uri) });
+    if let Some(parent) = v.parents(&uri, height) {
+        node["parent"] = parent;
+    }
+    let (replies, more) = v.replies(&Target::Hidden(uri.clone()), depth);
+    if !replies.is_empty() {
+        node["replies"] = json!(replies);
+    }
+    if more {
+        node["moreReplies"] = json!(true);
+    }
+    Ok(json!({ "thread": node }))
 }

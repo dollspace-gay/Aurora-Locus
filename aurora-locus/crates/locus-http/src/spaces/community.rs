@@ -30,7 +30,16 @@ const PROFILE: &str = "tools.umbrae.actor.getProfile";
 const PROFILE_BLOB: &str = "tools.umbrae.actor.getProfileBlob";
 /// Private accounts, served alongside.
 const PRIVATE: &str = "tools.umbrae.private.";
-const PRIVATE_QUERIES: &[&str] = &["getAccess", "listRequests", "getAdmitting"];
+const PRIVATE_QUERIES: &[&str] = &[
+    "getAccess",
+    "listRequests",
+    "getAdmitting",
+    "getRecords",
+    "listRecords",
+    "listInteractions",
+    "getPostThread",
+    "getBlob",
+];
 const PRIVATE_PROCEDURES: &[&str] = &[
     "register",
     "unregister",
@@ -174,6 +183,11 @@ async fn answer(
                 "unfollow" => pv::unfollow(s, caller, input(body)?).await,
                 "listRequests" => pv::list_requests(s, caller, params(uri)?).await,
                 "getAdmitting" => pv::get_admitting(s, caller, uri).await,
+                "getRecords" => pv::get_records(s, caller, uri).await,
+                "listRecords" => pv::list_records(s, caller, params(uri)?).await,
+                "listInteractions" => pv::list_interactions(s, caller, params(uri)?).await,
+                "getPostThread" => pv::get_post_thread(s, caller, params(uri)?).await,
+                "getBlob" => return pv::get_blob(s, caller, params(uri)?).await,
                 _ => Err(XrpcError::new(
                     StatusCode::NOT_IMPLEMENTED,
                     "MethodNotImplemented",

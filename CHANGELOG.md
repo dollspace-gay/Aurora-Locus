@@ -137,6 +137,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only for an account that passes the owner's rules. The rules use the
   owner's approvals, public follows and blocks from the AppView, and
   hidden blocks; an input it can't get, and `#list`, grant nothing.
+  It serves the private read surface (`getRecords` in either URI form,
+  `listRecords`, `listInteractions`, `getPostThread`, `getBlob`): each
+  record decided by the owner's rules for the viewer, with references it
+  can't follow removed and block notices where only a block hides one.
 - The Umbrae app answers `tools.umbrae.feed.getFeedSkeleton` for its
   communities' feed generators that name it: the community's posts the
   viewer may see, newest first, or only its video posts for a video feed.

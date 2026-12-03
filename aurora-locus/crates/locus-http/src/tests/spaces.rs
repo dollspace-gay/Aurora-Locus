@@ -3496,6 +3496,117 @@ async fn the_app_keeps_a_private_accounts_followers() {
     let (_, v) = call("getAdmitting", &x_jwt, format!("?actors={o}"), None).await;
     assert_eq!(v["admitting"], json!([]));
 
+    // The owner posts; the approved follower replies in the owner's space.
+    put(
+        "app.bsky.feed.post",
+        "3mbaaaaaaap22",
+        json!({"$type": "app.bsky.feed.post", "text": "inside", "createdAt": "2026-12-03T00:02:00.000Z"}),
+    )
+    .await;
+    let post = format!("{space}/{o}/app.bsky.feed.post/3mbaaaaaaap22");
+    let alias = format!("at://{o}/app.bsky.feed.post/3mbaaaaaaap22");
+    crate::spaces::appsync::sync(&h.state, &space_ref, false)
+        .await
+        .unwrap();
+    let (_, v) = h
+        .call(
+            "GET",
+            &format!("/xrpc/com.atproto.space.getRecord?space={}&repo={o}&collection=app.bsky.feed.post&rkey=3mbaaaaaaap22", q(&space)),
+            Some(&o_jwt),
+            None,
+        )
+        .await;
+    let strong = json!({"uri": post, "cid": v["cid"]});
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createRecord",
+            Some(&f_jwt),
+            json!({"space": space, "repo": f, "collection": "app.bsky.feed.post", "validate": false,
+                   "record": {"$type": "app.bsky.feed.post", "text": "hi", "createdAt": "2026-12-03T00:03:00.000Z",
+                              "reply": {"root": strong, "parent": strong}}}),
+        )
+        .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "the follower passes the rules, so may write: {v}"
+    );
+    let reply = v["uri"].as_str().unwrap().to_owned();
+    crate::spaces::appsync::sync(&h.state, &space_ref, false)
+        .await
+        .unwrap();
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createRecord",
+            Some(&x_jwt),
+            json!({"space": space, "repo": "x", "collection": "app.bsky.feed.post", "validate": false,
+                   "record": {"$type": "app.bsky.feed.post", "text": "no", "createdAt": "2026-12-03T00:03:00.000Z"}}),
+        )
+        .await;
+    assert_ne!(st, StatusCode::OK, "{v}");
+
+    let (_, v) = call(
+        "getRecords",
+        &f_jwt,
+        format!("?uris={}&uris={}", q(&alias), q(&post)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        v["records"][0]["$type"], "tools.umbrae.private.getRecords#record",
+        "{v}"
+    );
+    assert_eq!(v["records"][0]["value"]["text"], "inside");
+    assert_eq!(v["records"][1]["uri"], json!(post), "either form: {v}");
+    let (_, v) = call("getRecords", &x_jwt, format!("?uris={}", q(&alias)), None).await;
+    assert_eq!(
+        v["records"][0]["$type"], "tools.umbrae.private.getRecords#notFound",
+        "{v}"
+    );
+    let (_, v) = call(
+        "listRecords",
+        &f_jwt,
+        format!("?actor={o}&collection=app.bsky.feed.post"),
+        None,
+    )
+    .await;
+    assert_eq!(v["records"].as_array().unwrap().len(), 1, "{v}");
+    let (_, v) = call(
+        "listRecords",
+        &x_jwt,
+        format!("?actor={o}&collection=app.bsky.feed.post"),
+        None,
+    )
+    .await;
+    assert_eq!(v["records"], json!([]), "{v}");
+    let (_, v) = call(
+        "listInteractions",
+        &f_jwt,
+        format!("?subject={}", q(&alias)),
+        None,
+    )
+    .await;
+    assert_eq!(v["records"][0]["uri"], json!(reply), "{v}");
+    let (st, v) = call(
+        "listInteractions",
+        &x_jwt,
+        format!("?subject={}", q(&alias)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("RecordNotFound"))
+    );
+    let (st, v) = call("getPostThread", &f_jwt, format!("?uri={}", q(&post)), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["thread"]["post"]["record"]["uri"], json!(post));
+    assert_eq!(
+        v["thread"]["replies"][0]["post"]["record"]["uri"],
+        json!(reply),
+        "{v}"
+    );
+
     // Unfollowing: the approval no longer counts, and the owner is told
     // which key to delete.
     let (st, v) = call("unfollow", &f_jwt, String::new(), Some(json!({"actor": o}))).await;
