@@ -3655,6 +3655,80 @@ async fn the_app_keeps_a_private_accounts_followers() {
     assert_eq!(notes(&f_jwt).await, ["follow-approved"]);
     assert!(notes(&x_jwt).await.is_empty());
 
+    // A hidden profile for the private audience: the approved follower
+    // sees it, the stranger doesn't.
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createSpace",
+            Some(&o_jwt),
+            json!({"spaceType": "tools.umbrae.space", "skey": "profile", "policy": {
+                "$type": "com.atproto.memberspace.policy", "publishPolicy": true, "publishMembers": true}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let profile_space = v["space"].as_str().unwrap().to_owned();
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createRecord",
+            Some(&o_jwt),
+            json!({"space": profile_space, "repo": o, "collection": "tools.umbrae.profile", "rkey": "self",
+                   "record": {"$type": "tools.umbrae.profile", "displayName": "Private me",
+                              "createdAt": "2026-12-03T00:00:00.000Z",
+                              "audiences": [{"$type": "tools.umbrae.profile#privateAudience"}]}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (_, v) = h
+        .call(
+            "GET",
+            &format!(
+                "/xrpc/com.atproto.space.getDelegationToken?space={}",
+                q(&profile_space)
+            ),
+            Some(&o_jwt),
+            None,
+        )
+        .await;
+    let token = v["token"].as_str().unwrap().to_owned();
+    let (st, v, _) = app_call(
+        &h,
+        "tools.umbrae.space.putDelegations",
+        &o_jwt,
+        "",
+        Some(json!({"delegations": [{"space": profile_space, "token": token}]})),
+    )
+    .await;
+    assert_eq!(
+        (st, &v["results"][0]["status"]),
+        (StatusCode::OK, &json!("ok")),
+        "{v}"
+    );
+    let (st, v, _) = app_call(
+        &h,
+        "tools.umbrae.actor.getProfile",
+        &f_jwt,
+        &format!("?actor={o}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (st, &v["profile"]["displayName"]),
+        (StatusCode::OK, &json!("Private me")),
+        "{v}"
+    );
+    let (st, v, _) = app_call(
+        &h,
+        "tools.umbrae.actor.getProfile",
+        &x_jwt,
+        &format!("?actor={o}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("ProfileNotFound"))
+    );
+
     // Unfollowing: the approval no longer counts, and the owner is told
     // which key to delete.
     let (st, v) = call("unfollow", &f_jwt, String::new(), Some(json!({"actor": o}))).await;

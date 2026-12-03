@@ -122,6 +122,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   spaces handed to it, to viewers in an audience it can answer for (its
   communities' members, or everyone): the profile without its audience
   list (which only the owner gets), its current status, and their blobs.
+  As a private account's serving app it takes the owner's profile and
+  block spaces too, and shows the profile to its private audience: whoever
+  passes the owner's rules.
 - The Umbrae app serves `tools.umbrae.notification.*` for its communities:
   likes, reposts, replies (to the parent's and derived root's authors),
   quotes, mentions and new posts (for members whose level covers

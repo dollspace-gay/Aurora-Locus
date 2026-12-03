@@ -36,6 +36,8 @@ type Map = BTreeMap<String, D>;
 /// and viewer, looked up ahead), and everyone it admits.
 struct Audiences {
     roles: HashMap<(String, String), Role>,
+    /// The viewer passes the owner's private-account rules here.
+    private_ok: bool,
 }
 
 impl AudienceSource for Audiences {
@@ -45,6 +47,10 @@ impl AudienceSource for Audiences {
 
     fn admits(&self, _: &str) -> bool {
         true
+    }
+
+    fn private_viewer(&self, _owner: &str, _viewer: &str) -> bool {
+        self.private_ok
     }
 
     fn community_member(&self, community: &CommunityRef, did: &str) -> Option<Role> {
@@ -151,7 +157,23 @@ async fn seen(s: &AppState, viewer: &str, owner: &str) -> XrpcResult<Option<Seen
             }
         }
     }
-    let audiences = Audiences { roles };
+    // The private audience: whoever passes the owner's rules, where this
+    // app serves the owner's private space.
+    let lists_private = held
+        .profile
+        .audiences
+        .iter()
+        .flatten()
+        .any(|a| matches!(a, Audience::Private));
+    let private_ok = lists_private
+        && match super::private::owner(s, owner).await? {
+            Some(o) => {
+                let i = super::private::Inputs::load(s, &o, &[viewer.to_owned()]).await?;
+                super::private::allowed(&o, viewer, &i)
+            }
+            None => false,
+        };
+    let audiences = Audiences { roles, private_ok };
     let ctx = Ctx::load(s, &BTreeSet::from([viewer.to_owned(), owner.to_owned()])).await?;
     if !uprof::can_view_profile(
         Some(viewer),

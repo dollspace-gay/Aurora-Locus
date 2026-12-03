@@ -8,8 +8,8 @@
 use std::sync::Arc;
 
 use locus_umbrae::umbrae::handoff::{
-    self, DelegationStatus, Entry, Handoff, Held, MAX_ENTRIES, check_entry, community_app_takes,
-    fold_entries,
+    self, DelegationKind, DelegationStatus, Entry, Handoff, Held, MAX_ENTRIES, check_entry,
+    community_app_takes, fold_entries,
 };
 use locus_umbrae::umbrae_core::SpaceRef;
 use serde::Deserialize;
@@ -68,9 +68,16 @@ pub(crate) async fn put_delegations(
         })
         .collect();
     let member = member_of_any(s, caller).await?;
+    // As a private account's serving app, it takes the owner's profile
+    // and block spaces too.
+    let private = s.store.umbrae_private_registered(caller).await?;
     let mut results = Vec::new();
     for e in fold_entries(&entries) {
-        let status = match check_entry(caller, e, |k| community_app_takes(k, member), |_| false) {
+        let takes = |k: DelegationKind| {
+            community_app_takes(k, member)
+                || (private && matches!(k, DelegationKind::Profile | DelegationKind::Blocks))
+        };
+        let status = match check_entry(caller, e, takes, |_| false) {
             Err(st) => st,
             Ok(Handoff::Withdraw { space }) => {
                 appsync::stop(s, &space.to_string()).await;
@@ -80,7 +87,7 @@ pub(crate) async fn put_delegations(
         };
         results.push(json!({"space": e.space, "status": status.as_str()}));
     }
-    let wanted = if member {
+    let wanted = if member || private {
         wanted(s, caller).await?
     } else {
         Vec::new()
@@ -168,7 +175,7 @@ async fn wanted(s: &AppState, caller: &str) -> XrpcResult<Vec<String>> {
 /// After `did` left or was removed somewhere: once it's a member of none
 /// of this app's communities, the app drops its profile and block spaces.
 pub(crate) async fn after_departure(s: &AppState, did: &str) -> XrpcResult<()> {
-    if member_of_any(s, did).await? {
+    if member_of_any(s, did).await? || s.store.umbrae_private_registered(did).await? {
         return Ok(());
     }
     for row in s.store.synced_spaces_of(did).await? {

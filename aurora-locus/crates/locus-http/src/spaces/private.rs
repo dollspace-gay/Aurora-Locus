@@ -381,6 +381,7 @@ pub(crate) async fn unregister(s: &AppState, caller: &str) -> XrpcResult<Value> 
     if let Ok(space) = private_space(caller) {
         appsync::stop(s, &space.to_string()).await;
     }
+    super::handoff::after_departure(s, caller).await?;
     Ok(json!({}))
 }
 
