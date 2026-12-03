@@ -2761,6 +2761,38 @@ async fn the_app_serves_community_posts() {
     assert_eq!(v["records"].as_array().unwrap().len(), 1, "{v}");
     assert!(v["cursor"].is_string(), "a full page carries a cursor: {v}");
 
+    // The root's author hides the reply: gone for everyone but its author,
+    // still counted.
+    write(
+        0,
+        "tools.umbrae.threadgate",
+        Some("3mbaaaaaaaaa2"),
+        json!({"$type": "tools.umbrae.threadgate", "post": p1, "hiddenReplies": [reply],
+               "createdAt": "2026-12-02T00:02:30.000Z"}),
+    )
+    .await;
+    sync_all().await;
+    let v = timeline(&r_jwt).await;
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "hidden from the reader: {v}");
+    assert_eq!(items[0]["post"]["replyCount"], 1, "still counted");
+    let v = timeline(&b_jwt).await;
+    assert_eq!(
+        v["items"].as_array().unwrap().len(),
+        2,
+        "its author still sees it: {v}"
+    );
+    let (st, v) = h
+        .post(
+            "com.atproto.space.deleteRecord",
+            Some(&a_jwt),
+            json!({"space": spaces[0].2, "repo": a, "collection": "tools.umbrae.threadgate",
+                   "rkey": "3mbaaaaaaaaa2"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    sync_all().await;
+
     // The root's author gates it to nobody: the reply is refused.
     write(
         0,

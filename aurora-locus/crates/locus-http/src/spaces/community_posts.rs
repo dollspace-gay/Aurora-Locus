@@ -198,10 +198,26 @@ impl<'v> Index<'v> {
     /// Whether the viewer is shown the post: visible to it, and (a reply)
     /// not refused by its root's gate.
     pub fn shown(&self, uri: &SpaceRecordUri) -> bool {
+        self.counted(uri) && (uri.author() == self.view.viewer || !self.hidden_reply(uri))
+    }
+
+    /// Whether the post counts in the community's totals: visible, and (a
+    /// reply) not refused by its root's gate. A reply the root's gate
+    /// hides still counts.
+    fn counted(&self, uri: &SpaceRecordUri) -> bool {
         let u = uri.to_string();
         self.posts.contains_key(u.as_str())
             && self.view.visible(uri)
             && self.gate_admits(uri.author(), &self.root_of(&u))
+    }
+
+    /// Whether the root's threadgate hides this reply (from everyone but
+    /// its author).
+    fn hidden_reply(&self, uri: &SpaceRecordUri) -> bool {
+        let root = self.root_of(&uri.to_string());
+        self.gates
+            .get(&root)
+            .is_some_and(|g| g.hidden_replies.contains(uri))
     }
 
     /// What the viewer sees for a referenced post.
@@ -298,7 +314,7 @@ impl<'v> Index<'v> {
         let replies = self.replies.get(&u).map_or(0, |r| {
             r.iter()
                 .filter_map(|r| SpaceRecordUri::parse(r).ok())
-                .filter(|r| self.shown(r))
+                .filter(|r| self.counted(r))
                 .count()
         });
         let likes = self.likes.get(&u).map_or(&[][..], Vec::as_slice);
@@ -306,7 +322,7 @@ impl<'v> Index<'v> {
         let quotes = self.quotes.get(&u).map_or(0, |q| {
             q.iter()
                 .filter_map(|q| SpaceRecordUri::parse(q).ok())
-                .filter(|q| self.shown(q))
+                .filter(|q| self.counted(q))
                 .count()
         });
         out["replyCount"] = json!(replies);

@@ -117,18 +117,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refers to, fetched from its holder's host). Visibility follows the
   writers' current roles, the spaces' policies and hidden blocks, checked
   on every call.
-- The Umbrae app serves community posts: `getTimeline` (one community or
-  all the caller's, posts and reposts), `getFeedPosts` and `getRecords`,
-  as post views with the community's counts, reply context (roots derived
-  along the parents it holds, with placeholders and block notices),
-  quotes, the viewer's like, repost and reply state, feeds and reply
-  gates. A root's threadgate refuses replies at display time.
-  `getPostThread` serves a post with its ancestors and replies, keeping a
-  thread's shape with placeholders, and `listInteractions` a post's
-  replies, quotes, likes and reposts, with block notices for replies and
-  quotes only a block hides. The app keeps each post's derived root after
-  the post goes, so a reply under a deleted parent stays under its real
-  root's gate.
 - The Umbrae app serves members' hidden profiles
   (`tools.umbrae.actor.getProfile`, `getProfileBlob`), from the profile
   spaces handed to it, to viewers in an audience it can answer for (its
@@ -137,6 +125,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Umbrae app answers `tools.umbrae.feed.getFeedSkeleton` for its
   communities' feed generators that name it: the community's posts the
   viewer may see, newest first, or only its video posts for a video feed.
+- The Umbrae app serves community posts: `getTimeline` (one community or
+  all the caller's, posts and reposts), `getFeedPosts` and `getRecords`,
+  as post views with the community's counts, reply context (roots derived
+  along the parents it holds, with placeholders and block notices),
+  quotes, the viewer's like, repost and reply state, feeds and reply
+  gates. A root's threadgate refuses replies at display time, and the
+  replies it hides are shown only to their authors (they still count).
+  `getPostThread` serves a post with its ancestors and replies, keeping a
+  thread's shape with placeholders, and `listInteractions` a post's
+  replies, quotes, likes and reposts, with block notices for replies and
+  quotes only a block hides. The app keeps each post's derived root after
+  the post goes, so a reply under a deleted parent stays under its real
+  root's gate.
 
 ### Security
 
