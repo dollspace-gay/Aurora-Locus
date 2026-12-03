@@ -208,6 +208,24 @@ async fn fetch_json(s: &AppState, url: &str) -> Result<Value, String> {
     Ok(v)
 }
 
+/// The JWKS of the client a space client attestation names: its metadata
+/// (fetched from the client_id) and the keys inline or at `jwks_uri`. As
+/// the reference's attestation verifier, this applies none of the OAuth
+/// client-id rules: the attestation's own signature is what's checked.
+pub(crate) async fn attestation_client_keys(
+    s: &AppState,
+    client_id: &str,
+) -> Result<Value, String> {
+    let metadata = fetch_json(s, client_id).await?;
+    if let Some(jwks) = metadata.get("jwks").filter(|j| j.is_object()) {
+        return Ok(jwks.clone());
+    }
+    match metadata.get("jwks_uri").and_then(Value::as_str) {
+        Some(uri) => fetch_json(s, uri).await,
+        None => Err("the client publishes no keys".into()),
+    }
+}
+
 /// A client by id, as the reference's `ClientManager.getClient`.
 pub async fn get_client(s: &AppState, client_id: &str) -> Result<Client, OAuthError> {
     let unable = |e: &str| {
@@ -914,7 +932,7 @@ async fn code_grant(
         .then(oreq::new_refresh_token);
     let now = locus_core::time::now_ms();
     let expires = token_expiry(client, now, now)?;
-    let scope = crate::lexicon::token_scope(s, p.scope.as_deref().unwrap_or("atproto"))
+    let scope = crate::lexicon::token_scope(s, p.scope.as_deref().unwrap_or("atproto"), &did)
         .await
         .map_err(|e| OAuthError::invalid_request(e.description))?;
     s.store
@@ -1022,7 +1040,9 @@ async fn refresh_grant(
         let token_id = oreq::new_token_id();
         let next = oreq::new_refresh_token();
         let expires = token_expiry(client, now, row.created_at)?;
-        let scope = crate::lexicon::token_scope(s, p.scope.as_deref().unwrap_or("atproto")).await?;
+        let scope =
+            crate::lexicon::token_scope(s, p.scope.as_deref().unwrap_or("atproto"), &row.did)
+                .await?;
         s.store
             .oauth_rotate_token(
                 row.id,

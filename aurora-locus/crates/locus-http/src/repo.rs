@@ -1072,6 +1072,11 @@ async fn serve_blob(
     if row.takedown_ref.is_some() || row.state == "quarantined" {
         return Err(not_found());
     }
+    // A blob only space records use is served only by space.getBlob, to
+    // whoever may read the space; never here, to anyone.
+    if s.store.blob_space_only(did, cid).await? {
+        return Err(XrpcError::named("BlobNotFound", "Blob not found"));
+    }
     let snap = s.snapshot();
     let public_max_age = snap.int("blobs.public_cache_max_age_s");
     // Private-only: referenced only by private-tier records (asked only

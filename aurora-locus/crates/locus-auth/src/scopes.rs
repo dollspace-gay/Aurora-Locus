@@ -5,8 +5,14 @@
 //! entries), normalize to the reference's canonical string form, and match
 //! requests. The canonical forms matter: they are what grants store and
 //! what "Missing required scope" errors name.
+//!
+//! `space:` scopes (Umbrae) are umbrae-core's `SpacePermission`, which
+//! parses and formats as the reference does; this module only keeps them
+//! and checks them.
 
 use serde_json::Value;
+pub use umbrae_core::SpacePermission;
+pub use umbrae_core::scope::{Action as SpaceAction, ManageOp, Operation, Pattern, Target};
 
 /// The static scope values.
 pub const STATIC_SCOPES: &[&str] = &[
@@ -976,6 +982,7 @@ pub fn normalize_value(value: &str) -> Option<String> {
         .or_else(|| IncludeScope::parse(value).map(|p| p.to_string()))
         .or_else(|| RepoPermission::parse(value).map(|p| p.to_string()))
         .or_else(|| RpcPermission::parse(value).map(|p| p.to_string()))
+        .or_else(|| SpacePermission::parse(value).map(|p| p.to_string()))
 }
 
 /// Whether locus can interpret a scope value.
@@ -1078,6 +1085,28 @@ impl Permissions {
             .iter()
             .filter_map(|v| IdentityPermission::parse(v))
             .any(|p| p.matches(attr))
+    }
+
+    /// Whether a `space:` grant covers `op` on `target`. Nothing else
+    /// does: `transition:generic` never reaches a space (as the
+    /// reference, so a legacy token can't), and a grant still naming
+    /// `authority=self` matches nothing (it's resolved at issuance).
+    #[must_use]
+    pub fn allows_space(&self, target: &Target<'_>, op: &Operation<'_>) -> bool {
+        self.values
+            .iter()
+            .filter_map(|v| SpacePermission::parse(v))
+            .any(|p| p.matches(target, op))
+    }
+
+    pub fn assert_space(
+        &self,
+        target: &Target<'_>,
+        op: &Operation<'_>,
+    ) -> Result<(), ScopeMissing> {
+        self.allows_space(target, op)
+            .then_some(())
+            .ok_or_else(|| ScopeMissing(SpacePermission::needed_for(target, op).to_string()))
     }
 
     pub fn assert_repo(&self, collection: &str, action: &str) -> Result<(), ScopeMissing> {
@@ -1370,5 +1399,62 @@ mod tests {
             ),
             "atproto blob:image/png repo:com.example.foo"
         );
+    }
+
+    #[test]
+    fn space_scopes_are_kept_and_checked() {
+        // Kept, in the reference's canonical form (defaults dropped).
+        assert_eq!(
+            normalize(
+                "atproto space:tools.umbrae.space?authority=*&collection=com.atproto.label.record&action=create&action=delete"
+            ),
+            "atproto space:tools.umbrae.space?authority=*&collection=com.atproto.label.record&action=create&action=delete"
+        );
+        assert_eq!(
+            normalize_value("space:tools.umbrae.private?authority=self&action=read&action=create&action=update&action=delete").as_deref(),
+            Some("space:tools.umbrae.private")
+        );
+        assert_eq!(normalize_value("space:not an nsid"), None);
+
+        let target = Target {
+            space_type: "tools.umbrae.space",
+            authority: "did:plc:owner",
+            skey: "c-abc",
+        };
+        let label = Operation::Write(SpaceAction::Create, "com.atproto.label.record");
+        let p = Permissions::new(
+            "atproto space:tools.umbrae.space?authority=*&collection=com.atproto.label.record&action=create&action=delete",
+        );
+        assert!(p.allows_space(&target, &label));
+        assert!(!p.allows_space(&target, &Operation::Read));
+        assert_eq!(
+            p.assert_space(
+                &target,
+                &Operation::Write(SpaceAction::Create, "app.bsky.feed.post")
+            )
+            .unwrap_err()
+            .to_string(),
+            "Missing required scope \"space:tools.umbrae.space?authority=did:plc:owner&skey=c-abc&collection=app.bsky.feed.post&action=create\""
+        );
+
+        // A legacy token never reaches a space.
+        let generic = Permissions::new("atproto transition:generic");
+        assert!(!generic.allows_space(&target, &Operation::ReadSelf));
+        assert!(!generic.allows_space(&target, &label));
+
+        // An unresolved `self` matches nothing; resolved, it matches the user.
+        let own = Permissions::new("atproto space:tools.umbrae.space?collection=*");
+        assert!(!own.allows_space(&target, &label));
+        let resolved = SpacePermission::parse("space:tools.umbrae.space?collection=*")
+            .unwrap()
+            .with_resolved_authority("did:plc:owner")
+            .to_string();
+        assert!(Permissions::new(&resolved).allows_space(&target, &label));
+
+        // Management needs `manage`.
+        let manage =
+            Permissions::new("space:tools.umbrae.space?authority=did:plc:owner&manage=create");
+        assert!(manage.allows_space(&target, &Operation::Manage(ManageOp::Create)));
+        assert!(!manage.allows_space(&target, &Operation::Manage(ManageOp::Delete)));
     }
 }

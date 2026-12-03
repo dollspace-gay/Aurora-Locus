@@ -518,7 +518,8 @@ impl Tx {
         let q = sql(
             "UPDATE blob SET unreferenced_since = {now} WHERE did = {1} AND cid = {2} \
              AND unreferenced_since IS NULL AND state = 'permanent' \
-             AND NOT EXISTS (SELECT 1 FROM record_blob r WHERE r.did = {1} AND r.blob_cid = {2})",
+             AND NOT EXISTS (SELECT 1 FROM record_blob r WHERE r.did = {1} AND r.blob_cid = {2}) \
+             AND NOT EXISTS (SELECT 1 FROM space_record_blob sr WHERE sr.repo = {1} AND sr.blob_cid = {2})",
             self.is_pg(),
         );
         on_tx!(self, q, q, |q, ex| sqlx::query(q)
@@ -639,6 +640,7 @@ impl Tx {
         // A CID an active import's new tree references counts as referenced.
         let not_referenced = format!(
             "NOT EXISTS (SELECT 1 FROM record_blob r WHERE r.did = blob.did AND r.blob_cid = blob.cid) \
+             AND NOT EXISTS (SELECT 1 FROM space_record_blob sr WHERE sr.repo = blob.did AND sr.blob_cid = blob.cid) \
              AND NOT EXISTS (SELECT 1 FROM import_blob ib JOIN bulk_job j ON j.id = ib.job_id \
              WHERE j.did = blob.did AND ib.cid = blob.cid AND ib.in_new_tree AND j.kind = 'import' \
              AND j.phase IN {})",

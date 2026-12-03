@@ -6,7 +6,7 @@
 //! failed refresh keeps the last good document.
 
 use locus_auth::oauth::OAuthError;
-use locus_auth::scopes::IncludeScope;
+use locus_auth::scopes::{IncludeScope, Pattern, SpacePermission};
 use proto_blue_lex_data::Cid;
 use serde_json::Value;
 
@@ -186,20 +186,54 @@ pub async fn permission_sets(
     Ok(out)
 }
 
-/// The scope a token carries: `include:` scopes replaced by the permissions
-/// their sets grant (as `buildTokenScope`).
-pub async fn token_scope(s: &AppState, scope: &str) -> Result<String, OAuthError> {
-    let sets = permission_sets(s, Some(scope)).await?;
-    if sets.is_empty() {
-        return Ok(scope.to_owned());
+/// A space type's declaration (`"type": "space"` in `main`).
+pub async fn space_declaration(s: &AppState, nsid: &str) -> Result<Value, String> {
+    let doc = lexicon(s, nsid).await?;
+    let main = doc.pointer("/defs/main").cloned().unwrap_or(Value::Null);
+    if main.get("type").and_then(Value::as_str) != Some("space") {
+        return Err(format!("Lexicon document is not a space ({nsid})"));
     }
-    let mut out: Vec<String> = sets.iter().flat_map(|(inc, set)| inc.expand(set)).collect();
-    out.extend(
+    Ok(main)
+}
+
+/// The scope a token carries for `did` (as `buildTokenScope`):
+/// - `include:` scopes replaced by the permissions their sets grant;
+/// - a bare `space:<type>` given the collections its type declares. A
+///   type that can't be resolved fails the grant: passing the scope on
+///   unchanged would mint a token with no write targets, narrower than
+///   what the user agreed to;
+/// - `authority=self` resolved to `did` (the matcher has no user to
+///   resolve it against, so an unresolved one matches nothing).
+pub async fn token_scope(s: &AppState, scope: &str, did: &str) -> Result<String, OAuthError> {
+    let sets = permission_sets(s, Some(scope)).await?;
+    let mut values: Vec<String> = sets.iter().flat_map(|(inc, set)| inc.expand(set)).collect();
+    values.extend(
         scope
             .split(' ')
             .filter(|v| IncludeScope::parse(v).is_none())
             .map(str::to_owned),
     );
+    let mut out = Vec::with_capacity(values.len());
+    for v in values {
+        let Some(mut grant) = SpacePermission::parse(&v) else {
+            out.push(v);
+            continue;
+        };
+        if grant.collection.is_none()
+            && let Pattern::Is(nsid) = &grant.space_type
+        {
+            let declared = space_declaration(s, nsid)
+                .await
+                .map_err(OAuthError::invalid_scope)?;
+            let collections: Vec<&str> = declared
+                .get("collections")
+                .and_then(Value::as_array)
+                .map(|c| c.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            grant = grant.with_default_collections(&collections);
+        }
+        out.push(grant.with_resolved_authority(did).to_string());
+    }
     Ok(out.join(" "))
 }
 

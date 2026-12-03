@@ -19,6 +19,7 @@ use crate::runtime::{Settings, run_leased};
 use crate::{Store, Tx};
 
 mod blobs;
+mod spaces;
 
 struct Backend {
     name: &'static str,

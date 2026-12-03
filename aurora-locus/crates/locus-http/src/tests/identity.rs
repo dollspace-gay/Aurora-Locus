@@ -308,7 +308,11 @@ async fn outbound_rules(protection: bool) {
             .await
             .unwrap();
         let scope = format!("atproto include:com.example.{tag}.auth");
-        assert!(crate::lexicon::token_scope(&h.state, &scope).await.is_err());
+        assert!(
+            crate::lexicon::token_scope(&h.state, &scope, &did)
+                .await
+                .is_err()
+        );
         assert_eq!(hit(&hits, get_record), reached, "{tag}");
         hits.lock().unwrap().clear();
     }

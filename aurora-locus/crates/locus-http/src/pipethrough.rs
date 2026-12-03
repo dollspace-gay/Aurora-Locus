@@ -60,6 +60,31 @@ pub fn is_protected_method(lxm: &str) -> bool {
         .any(|m| m.eq_ignore_ascii_case(lxm))
 }
 
+/// The namespaces Umbrae's methods live under. Their requests carry Umbrae
+/// records, members and credentials, so they're answered here or not at
+/// all: never forwarded, with or without `atproto-proxy`.
+pub const UMBRAE_NAMESPACES: &[&str] = &[
+    "com.atproto.space.",
+    "com.atproto.memberspace.",
+    "com.atproto.managedspace.",
+];
+
+#[must_use]
+pub fn is_umbrae_method(lxm: &str) -> bool {
+    let l = lxm.to_ascii_lowercase();
+    UMBRAE_NAMESPACES.iter().any(|ns| l.starts_with(ns))
+}
+
+/// What an Umbrae method with no local handler answers, as an XRPC server
+/// does for a method it doesn't have.
+fn umbrae_not_here() -> Response {
+    err(XrpcError::new(
+        StatusCode::NOT_IMPLEMENTED,
+        "MethodNotImplemented",
+        "Method Not Implemented",
+    ))
+}
+
 /// Methods that need full access or a privileged app password.
 #[must_use]
 pub fn is_privileged_method(lxm: &str) -> bool {
@@ -633,6 +658,18 @@ pub async fn proxy(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    if is_umbrae_method(&lxm) {
+        return umbrae_not_here();
+    }
+    // A method proxied to this PDS's own Umbrae app that it doesn't serve.
+    if crate::spaces::app::enabled(&s)
+        && headers
+            .get("atproto-proxy")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|p| p == crate::spaces::app::service_ref(&s))
+    {
+        return umbrae_not_here();
+    }
     if crate::audience::is_prism_audience_call(&s, &headers, &lxm) {
         return crate::audience::proxied(&s, &lxm, method, &uri, &headers, body).await;
     }
@@ -649,6 +686,9 @@ pub(crate) async fn proxy_inner(
     headers: &HeaderMap,
     body: Body,
 ) -> ProxyResult<Response> {
+    if is_umbrae_method(lxm) {
+        return Err(umbrae_not_here());
+    }
     if !matches!(method, Method::GET | Method::HEAD | Method::POST) {
         return Err(err(XrpcError::invalid_request(
             "XRPC requests only supports GET and POST",

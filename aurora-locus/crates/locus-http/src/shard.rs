@@ -1031,6 +1031,18 @@ async fn create_account(
             "Handle already taken",
         ));
     }
+    // The KEM key the operation names must be one reserved here; with
+    // none named, the account gets one unpublished, for the entryway to
+    // publish.
+    let op_kem = fields
+        .verification_methods
+        .get(locus_umbrae::kem::VERIFICATION_METHOD)
+        .cloned();
+    let kem_published = op_kem.is_some();
+    let kem = match reserved_kem_for(s, did, op_kem.as_deref()).await? {
+        Some(k) => k,
+        None => locus_umbrae::kem::KemKey::generate(),
+    };
 
     // The op goes to PLC first, as the reference.
     let plc = s.plc()?;
@@ -1067,6 +1079,14 @@ async fn create_account(
     })?;
     tx.put_signing_key(did, "k256", &signing.export_private_key(), &s.master_key)
         .await?;
+    tx.put_kem_key(
+        did,
+        &kem.did_key(),
+        &kem.to_bytes(),
+        &s.master_key,
+        kem_published,
+    )
+    .await?;
     tx.insert_outbox(
         did,
         "identity",
@@ -1087,6 +1107,8 @@ async fn create_account(
     )
     .await?;
     tx.clear_reserved_key(did, &key_did).await?;
+    tx.clear_reserved_key(&kem_reservation(did), &kem_reservation(&kem.did_key()))
+        .await?;
     tx.commit().await?;
     // The entryway issues the account's tokens; the reference's output
     // still carries a pair, which nothing here accepts.
@@ -1144,6 +1166,87 @@ pub async fn reserve_signing_key(
         )
         .await?;
     Ok(Json(json!({ "signingKey": did_key })))
+}
+
+/// Where a reserved KEM key is kept, apart from reserved signing keys.
+fn kem_reservation(id: &str) -> String {
+    format!("kem:{id}")
+}
+
+/// `com.atproto.server.reserveKemKey` (every role, unauthenticated, as
+/// the reference): an `#atproto_kem` key for an account about to be
+/// created here, kept under the DID given (or the key's did:key) for a day.
+/// An entryway puts it in the genesis operation; the shard takes it up.
+pub async fn reserve_kem_key(
+    State(s): State<Arc<AppState>>,
+    body: Bytes,
+) -> XrpcResult<Json<Value>> {
+    crate::ratelimit::limit_ip(&s, &[crate::ratelimit::buckets::RESERVE_SIGNING_KEY]).await?;
+    if let Err(e) = s.store.prune_reserved_keys().await {
+        tracing::warn!("couldn't prune reserved keys: {e}");
+    }
+    let did = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v.get("did").and_then(Value::as_str).map(str::to_owned));
+    if let Some(d) = &did
+        && !d.starts_with("did:")
+    {
+        return Err(XrpcError::invalid_request("did must be a DID"));
+    }
+    if let Some(d) = &did
+        && let Some((k, _)) = s
+            .store
+            .reserved_key(&kem_reservation(d), &s.master_key)
+            .await?
+    {
+        return Ok(Json(json!({ "kemKey": k })));
+    }
+    let key = locus_umbrae::kem::KemKey::generate();
+    let did_key = key.did_key();
+    s.store
+        .reserve_key(
+            &kem_reservation(did.as_deref().unwrap_or(&did_key)),
+            &did_key,
+            &key.to_bytes(),
+            &s.master_key,
+            RESERVED_KEY_TTL_MS,
+        )
+        .await?;
+    Ok(Json(json!({ "kemKey": did_key })))
+}
+
+/// The KEM key an entryway's genesis operation names, as reserved here
+/// (by the DID, then by the key); None when the operation names none.
+async fn reserved_kem_for(
+    s: &AppState,
+    did: &str,
+    op_kem: Option<&str>,
+) -> XrpcResult<Option<locus_umbrae::kem::KemKey>> {
+    let Some(op_kem) = op_kem else {
+        return Ok(None);
+    };
+    if !locus_umbrae::kem::is_kem_did_key(op_kem) {
+        return Err(XrpcError::named(
+            "IncompatibleDidDoc",
+            "invalid plc operation",
+        ));
+    }
+    let mut found = None;
+    for id in [did, op_kem] {
+        if let Some((k, private)) = s
+            .store
+            .reserved_key(&kem_reservation(id), &s.master_key)
+            .await?
+            && k == op_kem
+        {
+            found = Some(private);
+            break;
+        }
+    }
+    let private = found.ok_or_else(|| XrpcError::named("IncorrectKemKey", "Unknown KEM key"))?;
+    locus_umbrae::kem::KemKey::from_bytes(&private)
+        .map(Some)
+        .map_err(|e| XrpcError::internal(format!("reserved KEM key: {e}")))
 }
 
 // ---------------------------------------------------------------- callbacks

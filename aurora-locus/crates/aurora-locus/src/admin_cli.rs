@@ -336,6 +336,49 @@ pub enum CairnCmd {
 }
 
 #[derive(Subcommand)]
+pub enum UmbraeCmd {
+    /// The communities this PDS keeps as an Umbrae app (setting umbrae.app).
+    #[command(subcommand)]
+    Community(CommunityCmd),
+}
+
+#[derive(Subcommand)]
+pub enum CommunityCmd {
+    /// Every community, with its members and moderators.
+    List,
+    /// Creates a community, or changes the fields given.
+    Put {
+        /// Its key: lowercase letters, digits and hyphens.
+        key: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        /// open, request or invite.
+        #[arg(long)]
+        join: Option<String>,
+        /// The role members join with: reader or writer.
+        #[arg(long)]
+        role: Option<String>,
+        /// Shown to anyone the app admits (otherwise members only).
+        #[arg(long)]
+        listed: Option<bool>,
+        /// The community's labeler's DID ("" to clear it).
+        #[arg(long)]
+        labeler: Option<String>,
+    },
+    /// Makes an account a member (reader or writer, and optionally a
+    /// moderator), or takes it out with `none`.
+    Member {
+        key: String,
+        did: String,
+        role: String,
+        #[arg(long)]
+        moderator: bool,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum OperatorCmd {
     /// A new operator (the password is asked for).
     Add {
@@ -700,6 +743,25 @@ pub enum IdentityCmd {
         #[arg(long)]
         file: Option<PathBuf>,
     },
+    /// Puts each account's #atproto_kem key (used by spaces) in its DID
+    /// document: a PLC operation signed with this PDS's rotation key, or
+    /// the served document of a hosted did:web, then #identity. Accounts
+    /// without a key get one. Those this PDS can't update are reported
+    /// with the reason, and left out of later runs unless --retry.
+    PublishKemKeys {
+        /// Accounts per batch.
+        #[arg(long, default_value_t = 10)]
+        batch: i64,
+        /// Pause between batches that published something, so PLC isn't
+        /// flooded.
+        #[arg(long, default_value_t = 5000)]
+        interval_ms: u64,
+        /// Try again the accounts recorded as unpublishable.
+        #[arg(long)]
+        retry: bool,
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -844,6 +906,9 @@ pub enum AdminCmd {
     /// Cairn labelers that may create their accounts here.
     #[command(subcommand)]
     Cairn(CairnCmd),
+    /// Locus as an Umbrae app.
+    #[command(subcommand)]
+    Umbrae(UmbraeCmd),
     #[command(subcommand)]
     Crawl(CrawlCmd),
     #[command(subcommand)]
@@ -940,6 +1005,102 @@ fn subject_query(s: &str, blob: Option<&str>) -> Vec<(String, String)> {
         q(&[("did", s), ("blob", cid)])
     } else {
         q(&[("did", s)])
+    }
+}
+
+async fn community(c: &Client, cmd: CommunityCmd) -> Result<(), String> {
+    use locus_http::spaces::app_admin::{LIST_COMMUNITIES, PUT_COMMUNITY, SET_MEMBER};
+    match cmd {
+        CommunityCmd::List => {
+            let v = c.call(LIST_COMMUNITIES, &[], None).await?;
+            if v["enabled"] != true {
+                println!("The Umbrae app is off (setting umbrae.app).");
+            }
+            let list = v["communities"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                println!("No communities.");
+            }
+            for x in list {
+                println!(
+                    "{}  {}  ({}, {} by default{}; {} members; moderators: {})",
+                    x["key"].as_str().unwrap_or_default(),
+                    x["name"].as_str().unwrap_or_default(),
+                    x["joinMode"].as_str().unwrap_or_default(),
+                    x["defaultRole"].as_str().unwrap_or_default(),
+                    if x["listed"] == true { ", listed" } else { "" },
+                    x["members"],
+                    x["moderators"]
+                        .as_array()
+                        .map(|m| m
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", "))
+                        .filter(|m| !m.is_empty())
+                        .unwrap_or_else(|| "none".into()),
+                );
+            }
+            Ok(())
+        }
+        CommunityCmd::Put {
+            key,
+            name,
+            description,
+            join,
+            role,
+            listed,
+            labeler,
+        } => {
+            let mut body = json!({ "key": key });
+            for (k, v) in [
+                ("name", name),
+                ("description", description),
+                ("joinMode", join),
+                ("defaultRole", role),
+                ("labeler", labeler),
+            ] {
+                if let Some(v) = v {
+                    body[k] = json!(v);
+                }
+            }
+            if let Some(l) = listed {
+                body["listed"] = json!(l);
+            }
+            let v = c.call(PUT_COMMUNITY, &[], Some(body)).await?;
+            let verb = if v["created"] == true {
+                "Created"
+            } else {
+                "Updated"
+            };
+            println!(
+                "{verb} {} ({}). Its ref: {{app: {}, key: {}}}",
+                v["community"]["key"].as_str().unwrap_or_default(),
+                v["community"]["name"].as_str().unwrap_or_default(),
+                v["community"]["app"].as_str().unwrap_or_default(),
+                v["community"]["key"].as_str().unwrap_or_default(),
+            );
+            Ok(())
+        }
+        CommunityCmd::Member {
+            key,
+            did,
+            role,
+            moderator,
+        } => {
+            c.call(
+                SET_MEMBER,
+                &[],
+                Some(json!({"key": key, "did": did, "role": role, "moderator": moderator})),
+            )
+            .await?;
+            if role == "none" {
+                println!("{did} is no longer in {key}.");
+            } else {
+                let m = if moderator { ", moderator" } else { "" };
+                println!("{did} is a {role}{m} in {key}.");
+            }
+            Ok(())
+        }
     }
 }
 
@@ -2063,6 +2224,59 @@ pub async fn run(c: &Client, cmd: AdminCmd) -> Result<(), String> {
             Ok(())
         }
         AdminCmd::Backup(_) => Err("backup restore and post-restore run offline, from main".into()),
+        AdminCmd::Identity(IdentityCmd::PublishKemKeys {
+            batch,
+            interval_ms,
+            retry,
+            yes,
+        }) => {
+            confirm(
+                "This adds an #atproto_kem key to the DID document of every account \
+                 that lacks one, with a PLC operation for each did:plc",
+                yes,
+            )?;
+            let mut after = String::new();
+            let mut tally: std::collections::BTreeMap<String, u64> = Default::default();
+            loop {
+                let v = c
+                    .call(
+                        &lx("admin.identity.publishKemKeys"),
+                        &[],
+                        Some(json!({"after": after, "limit": batch, "retry": retry})),
+                    )
+                    .await?;
+                let results = v["results"].as_array().cloned().unwrap_or_default();
+                let mut published = false;
+                for r in &results {
+                    let outcome = r["outcome"].as_str().unwrap_or("?");
+                    published |= outcome == "published";
+                    *tally.entry(outcome.to_owned()).or_default() += 1;
+                    match r["reason"].as_str() {
+                        Some(why) => {
+                            println!("{} {outcome}: {why}", r["did"].as_str().unwrap_or(""))
+                        }
+                        None => println!("{} {outcome}", r["did"].as_str().unwrap_or("")),
+                    }
+                }
+                match v["cursor"].as_str() {
+                    Some(next) => after = next.to_owned(),
+                    None => break,
+                }
+                if published {
+                    tokio::time::sleep(std::time::Duration::from_millis(interval_ms)).await;
+                }
+            }
+            let summary: Vec<String> = tally.iter().map(|(k, n)| format!("{n} {k}")).collect();
+            println!(
+                "Done: {}.",
+                if summary.is_empty() {
+                    "nothing to do".to_owned()
+                } else {
+                    summary.join(", ")
+                }
+            );
+            Ok(())
+        }
         AdminCmd::Identity(IdentityCmd::Publish { dids, file }) => {
             let dids = dids_from(dids, file.as_deref(), false)?;
             let v = c
@@ -2199,6 +2413,7 @@ pub async fn run(c: &Client, cmd: AdminCmd) -> Result<(), String> {
             }
         },
         AdminCmd::Cairn(cmd) => cairn(c, cmd).await,
+        AdminCmd::Umbrae(UmbraeCmd::Community(cmd)) => community(c, cmd).await,
         AdminCmd::Operator(o) => match o {
             OperatorCmd::Add { username, role } => {
                 let pw = secret(&format!("Password for {username} (12 characters or more)"))?;

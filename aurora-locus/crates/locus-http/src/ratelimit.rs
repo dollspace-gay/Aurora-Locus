@@ -427,6 +427,49 @@ pub async fn limit_repo_write(s: &AppState, did: &str, points: i64) -> XrpcResul
     limit(s, &[(hour, did, points), (day, did, points)]).await
 }
 
+/// Space writes, apart from public repo writes (the reference's
+/// `space-write-hour` and `space-write-day`): create 3, update 2, delete 1.
+pub async fn limit_space_write(s: &AppState, did: &str, points: i64) -> XrpcResult<()> {
+    let hour = Bucket {
+        name: "space-write-hour",
+        window_ms: HOUR,
+        points: 5000,
+    };
+    let day = Bucket {
+        name: "space-write-day",
+        window_ms: DAY,
+        points: 35_000,
+    };
+    limit(s, &[(hour, did, points), (day, did, points)]).await
+}
+
+/// The Umbrae app's `registerSpace`, per caller: each call syncs a space
+/// at once.
+pub async fn limit_umbrae_register(s: &AppState, did: &str) -> XrpcResult<()> {
+    let hour = Bucket {
+        name: "umbrae-register-hour",
+        window_ms: HOUR,
+        points: 60,
+    };
+    limit(s, &[(hour, did, 1)]).await
+}
+
+/// Write notices from other PDSes, per issuing repo (the reference's
+/// 1500 an hour and 10000 a day).
+pub async fn limit_space_notify(s: &AppState, iss: &str) -> XrpcResult<()> {
+    let hour = Bucket {
+        name: "space-notify-hour",
+        window_ms: HOUR,
+        points: 1500,
+    };
+    let day = Bucket {
+        name: "space-notify-day",
+        window_ms: DAY,
+        points: 10_000,
+    };
+    limit(s, &[(hour, iss, 1), (day, iss, 1)]).await
+}
+
 // ---------------------------------------------------------------- client IP
 
 /// Whether `ip` is in `cidr` (`a.b.c.d/n`, `x::/n`, or a bare address).

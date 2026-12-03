@@ -132,7 +132,15 @@ pub async fn activate_account(
 /// did:plc check records which held keys the document lists.
 pub async fn assert_valid_did_doc(s: &AppState, did: &str) -> XrpcResult<()> {
     let signing = s.signing_key(did).await?.did();
-    let (endpoint, key, rotation) = if did.starts_with("did:plc:") {
+    let kem_vm = locus_umbrae::kem::VERIFICATION_METHOD;
+    let doc_kem = |doc: &proto_blue_common::DidDocument| {
+        doc.verification_method
+            .iter()
+            .find(|m| m.id.ends_with(&format!("#{kem_vm}")))
+            .and_then(|m| m.public_key_multibase.as_ref())
+            .map(|k| format!("did:key:{k}"))
+    };
+    let (endpoint, key, rotation, kem) = if did.starts_with("did:plc:") {
         let raw = s
             .plc()?
             .last_op_json(did)
@@ -146,6 +154,7 @@ pub async fn assert_valid_did_doc(s: &AppState, did: &str) -> XrpcResult<()> {
             op.services.get("atproto_pds").map(|p| p.endpoint.clone()),
             op.verification_methods.get("atproto").cloned(),
             Some(op.rotation_keys),
+            op.verification_methods.get(kem_vm).cloned(),
         )
     } else if let Some(doc) = s.store.hosted_did_web(did).await?.and_then(|h| h.doc) {
         // A document locus serves itself.
@@ -154,6 +163,7 @@ pub async fn assert_valid_did_doc(s: &AppState, did: &str) -> XrpcResult<()> {
             proto_blue_common::get_pds_endpoint(&doc),
             proto_blue_common::get_signing_did_key(&doc),
             None,
+            doc_kem(&doc),
         )
     } else {
         let doc = s
@@ -167,6 +177,7 @@ pub async fn assert_valid_did_doc(s: &AppState, did: &str) -> XrpcResult<()> {
             proto_blue_common::get_pds_endpoint(&doc),
             proto_blue_common::get_signing_did_key(&doc),
             None,
+            doc_kem(&doc),
         )
     };
     if let Some(rotation) = &rotation {
@@ -191,6 +202,18 @@ pub async fn assert_valid_did_doc(s: &AppState, did: &str) -> XrpcResult<()> {
     if key.as_deref() != Some(signing.as_str()) {
         return Err(XrpcError::invalid_request(
             "DID document verification method does not match expected signing key",
+        ));
+    }
+    // Once every account's KEM key should be published: the document must
+    // name the one held here (a did:web may still leave it out, as the
+    // reference allows: its controller adds it).
+    if s.snapshot().bool("identity.kem_keys_complete")
+        && let Some(held) = s.store.kem_key(did).await?
+        && kem.as_deref() != Some(held.did_key.as_str())
+        && !(kem.is_none() && did.starts_with("did:web:"))
+    {
+        return Err(XrpcError::invalid_request(
+            "DID document verification method does not match expected KEM key",
         ));
     }
     if let Some(rotation) = rotation {

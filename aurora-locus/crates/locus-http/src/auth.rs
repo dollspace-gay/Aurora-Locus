@@ -74,6 +74,23 @@ pub async fn user_service_auth(
     headers: &HeaderMap,
     lxm: &str,
 ) -> XrpcResult<String> {
+    service_auth_with(state, headers, lxm, &|aud| {
+        state.accepts_aud(aud) || crate::shard::accepts_service_aud(state, aud)
+    })
+    .await
+    .map(|(iss, _)| iss)
+}
+
+/// As [`user_service_auth`], with the audiences `aud_ok` accepts (the
+/// spaces methods name an account here, or its `#atproto_pds`, rather
+/// than this PDS's service DID). Returns the issuer and the audience, for
+/// the caller's own checks.
+pub async fn service_auth_with(
+    state: &AppState,
+    headers: &HeaderMap,
+    lxm: &str,
+    aud_ok: &(dyn Fn(&str) -> bool + Sync),
+) -> XrpcResult<(String, String)> {
     use locus_auth::service_jwt;
     let token = bearer(headers)?;
     let now = std::time::SystemTime::now()
@@ -98,7 +115,7 @@ pub async fn user_service_auth(
         let key = proto_blue_common::did_doc::get_verification_material(&doc, key_id)
             .map(|k| format!("did:key:{}", k.public_key_multibase));
         if key.is_some_and(|k| jwt.verifies_with(&k)) {
-            if !state.accepts_aud(&jwt.aud) && !crate::shard::accepts_service_aud(state, &jwt.aud) {
+            if !aud_ok(&jwt.aud) {
                 return Err(unauthorized(service_jwt::ServiceJwtError::BadJwtAudience));
             }
             // A procedure's token is good once, until it would expire.
@@ -111,7 +128,7 @@ pub async fn user_service_auth(
                     return Err(unauthorized(service_jwt::ServiceJwtError::Replayed));
                 }
             }
-            return Ok(did.to_owned());
+            return Ok((did.to_owned(), jwt.aud.clone()));
         }
     }
     Err(unauthorized(service_jwt::ServiceJwtError::BadJwtSignature))

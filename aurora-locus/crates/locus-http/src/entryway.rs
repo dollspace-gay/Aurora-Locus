@@ -331,6 +331,22 @@ pub async fn create_account(
         .and_then(Value::as_str)
         .ok_or_else(|| upstream("the shard reserved no signing key"))?
         .to_owned();
+    // And its KEM key, so the genesis operation names it from the start.
+    let reserved_kem = shard_call(
+        s,
+        &shard,
+        false,
+        "com.atproto.server.reserveKemKey",
+        &[],
+        Some(&json!({})),
+        ShardAuth::None,
+    )
+    .await?;
+    let kem_key = reserved_kem
+        .get("kemKey")
+        .and_then(Value::as_str)
+        .ok_or_else(|| upstream("the shard reserved no KEM key"))?
+        .to_owned();
     let mut rotation_keys = Vec::new();
     if let Some(k) = input.recovery_key.as_deref().filter(|k| !k.is_empty()) {
         rotation_keys.push(k.to_owned());
@@ -347,7 +363,11 @@ pub async fn create_account(
     rotation_keys.push(current.did());
     let op = Operation {
         rotation_keys: rotation_keys.clone(),
-        verification_methods: [("atproto".to_owned(), signing_key)].into(),
+        verification_methods: [
+            ("atproto".to_owned(), signing_key),
+            (locus_umbrae::kem::VERIFICATION_METHOD.to_owned(), kem_key),
+        ]
+        .into(),
         also_known_as: vec![format!("at://{handle}")],
         services: [(
             "atproto_pds".to_owned(),
@@ -579,6 +599,7 @@ fn served_here(nsid: &str) -> bool {
             | "com.atproto.server.requestAccountDelete"
             | "com.atproto.server.deleteAccount"
             | "com.atproto.server.reserveSigningKey"
+            | "com.atproto.server.reserveKemKey"
             | "com.atproto.temp.checkSignupQueue"
             | "com.atproto.temp.dereferenceScope"
             | "com.atproto.identity.resolveHandle"

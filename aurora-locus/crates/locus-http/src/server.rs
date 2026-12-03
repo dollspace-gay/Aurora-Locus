@@ -150,8 +150,17 @@ async fn account_did_doc(s: &AppState, account: &Account) -> XrpcResult<Option<V
         return Ok(None);
     };
     let key = K256Keypair::from_private_key(&sk).map_err(|e| XrpcError::internal(e.to_string()))?;
+    // The KEM key only once the real document names it.
+    let kem = s
+        .store
+        .kem_key(&account.did)
+        .await?
+        .filter(|k| k.published_at.is_some())
+        .map(|k| k.did_key);
     Ok(Some(
-        DidDocument::account(&account.did, &account.handle, &key.did(), &s.public_url).to_json(),
+        DidDocument::account(&account.did, &account.handle, &key.did(), &s.public_url)
+            .with_kem(kem.as_deref())
+            .to_json(),
     ))
 }
 
@@ -253,11 +262,21 @@ pub async fn create_account(
             .to_owned(),
     };
     let signing = K256Keypair::generate();
+    // The `#atproto_kem` key spaces use. A DID this PDS creates names it
+    // from the start; one migrating in gets it unpublished, for the client
+    // to add (getRecommendedDidCredentials, then a PLC operation).
+    let kem = locus_umbrae::kem::KemKey::generate();
     let (did, web_doc, rotation_keys) = match method.as_str() {
         _ if migrating.is_some() => (migrating.clone().unwrap_or_default(), None, Vec::new()),
         "plc" => {
-            let (did, keys) =
-                register_plc_did(&s, &handle, &signing, input.recovery_key.as_deref()).await?;
+            let (did, keys) = register_plc_did(
+                &s,
+                &handle,
+                &signing,
+                &kem.did_key(),
+                input.recovery_key.as_deref(),
+            )
+            .await?;
             (did, None, keys)
         }
         "web" => {
@@ -269,7 +288,9 @@ pub async fn create_account(
                     "Handle already taken",
                 ));
             }
-            let doc = DidDocument::account(&did, &handle, &signing.did(), &s.public_url).to_json();
+            let doc = DidDocument::account(&did, &handle, &signing.did(), &s.public_url)
+                .with_kem(Some(&kem.did_key()))
+                .to_json();
             (did, Some(doc.to_string()), Vec::new())
         }
         _ => {
@@ -310,6 +331,14 @@ pub async fn create_account(
         }
         tx.put_signing_key(&did, "k256", &signing.export_private_key(), &s.master_key)
             .await?;
+        tx.put_kem_key(
+            &did,
+            &kem.did_key(),
+            &kem.to_bytes(),
+            &s.master_key,
+            migrating.is_none(),
+        )
+        .await?;
         if let Some(code) = &invite {
             tx.use_invite_code(code, &did).await.map_err(|e| match e {
                 CoreError::Invalid(m) => XrpcError::named("InvalidInviteCode", m),
@@ -406,6 +435,7 @@ async fn register_plc_did(
     s: &AppState,
     handle: &str,
     signing: &K256Keypair,
+    kem_did_key: &str,
     recovery_key: Option<&str>,
 ) -> XrpcResult<(String, Vec<String>)> {
     let snap = s.snapshot();
@@ -425,7 +455,13 @@ async fn register_plc_did(
     rotation_keys.push(current.did());
     let op = Operation {
         rotation_keys: rotation_keys.clone(),
-        verification_methods: BTreeMap::from([("atproto".to_owned(), signing.did())]),
+        verification_methods: BTreeMap::from([
+            ("atproto".to_owned(), signing.did()),
+            (
+                locus_umbrae::kem::VERIFICATION_METHOD.to_owned(),
+                kem_did_key.to_owned(),
+            ),
+        ]),
         also_known_as: vec![format!("at://{handle}")],
         services: BTreeMap::from([(
             "atproto_pds".to_owned(),

@@ -19,6 +19,7 @@ pub mod identity;
 pub mod import;
 pub mod invites;
 pub mod jobs;
+pub mod kem;
 pub mod keys;
 pub mod kryphocron;
 pub mod lease;
@@ -36,6 +37,7 @@ pub mod seq;
 pub mod settings;
 pub mod setup;
 pub mod shard;
+pub mod spaces;
 
 #[cfg(test)]
 mod tests;

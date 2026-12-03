@@ -28,6 +28,7 @@ pub mod health;
 pub mod hostnames;
 pub mod identity;
 pub mod import;
+pub mod kem_keys;
 pub mod keys;
 pub mod kryphocron;
 pub mod labeler_access;
@@ -51,6 +52,7 @@ pub mod server;
 pub mod setup;
 pub mod shard;
 pub mod socket;
+pub mod spaces;
 pub mod state;
 pub mod sync;
 pub mod web;
@@ -91,6 +93,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(
             "/xrpc/com.atproto.server.reserveSigningKey",
             post(shard::reserve_signing_key),
+        )
+        .route(
+            "/xrpc/com.atproto.server.reserveKemKey",
+            post(shard::reserve_kem_key),
         )
         .route(
             "/xrpc/com.atproto.server.getSession",
@@ -441,6 +447,18 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(branding::routes())
         .merge(entryway::routes())
         .merge(repair::routes())
+        .merge(kem_keys::routes())
+        .merge(spaces::write::routes())
+        .merge(spaces::read::routes())
+        .merge(spaces::host::routes())
+        .merge(spaces::notify::routes())
+        .merge(spaces::authorize::routes())
+        .merge(spaces::migrate::routes())
+        .merge(spaces::app::routes())
+        .merge(spaces::community::routes())
+        .merge(spaces::appsync::routes())
+        .merge(spaces::moving::routes())
+        .merge(spaces::app_admin::routes())
         // Every other XRPC method goes to another service.
         .route("/xrpc/{nsid}", axum::routing::any(pipethrough::proxy))
         // A grouped operator method's role, before its body is parsed.

@@ -282,6 +282,11 @@ impl Tx {
                 return Ok(n);
             }
         }
+        // Space repos, and the spaces it's the authority of.
+        let n = self.delete_account_spaces_batch(did, limit).await?;
+        if n > 0 {
+            return Ok(n);
+        }
         // Small per-account tables at once.
         let mut total = 0;
         for table_col in [
@@ -338,6 +343,7 @@ impl Tx {
                 .map_err(db_err))?;
         }
         self.set_hosted_did_web_doc(did, None).await?;
+        self.delete_kem_key(did).await?;
         Ok(())
     }
 

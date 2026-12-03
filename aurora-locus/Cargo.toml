@@ -14,6 +14,7 @@ members = [
     "crates/locus-web",
     "crates/locus-mail",
     "crates/locus-conformance",
+    "crates/locus-umbrae",
 ]
 
 [workspace.package]
@@ -36,6 +37,16 @@ locus-sync = { path = "crates/locus-sync" }
 locus-http = { path = "crates/locus-http" }
 locus-web = { path = "crates/locus-web" }
 locus-mail = { path = "crates/locus-mail" }
+locus-umbrae = { path = "crates/locus-umbrae" }
+
+# Umbrae: the permissioned-data protocol primitives and Umbrae's lexicons
+# (MPL-2.0, used as published; never vendored and edited). Pinned exactly:
+# a patch release can change wire behaviour. They bring their own DRISL
+# and CID; locus-umbrae bridges them to proto-blue at strings and bytes.
+umbrae-core = "=0.12.0"
+umbrae-lexicons = "=0.12.0"
+umbrae = "=0.12.0"
+umbrae-sync = "=0.12.0"
 
 # proto-blue. Pinned through [patch.crates-io] below, so every crate that
 # depends on proto-blue (kryphocron-lexicons included) shares one copy.
@@ -78,7 +89,9 @@ hmac = "0.12"
 chacha20poly1305 = "0.10"
 zeroize = "1"
 base64 = "0.22"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "http2", "stream"] }
+# Bundled roots, plus the system's (which honour SSL_CERT_FILE / SSL_CERT_DIR,
+# for a private CA).
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json", "http2", "stream"] }
 tempfile = "3"
 rpassword = "7"
 sha1 = "0.10"

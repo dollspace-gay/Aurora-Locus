@@ -7,6 +7,202 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- OAuth grants keep `space:` scopes, in the reference's canonical form.
+  At issuance a grant naming no collections takes the ones its space type
+  declares, and a type that can't be resolved fails the grant;
+  `authority=self` becomes the granting account. `transition:generic`
+  never covers a space.
+- Each new account gets an `#atproto_kem` key (P-256) for spaces: a new
+  did:plc names it in its genesis operation, and a hosted did:web
+  document names it. An account migrating in gets one unpublished, which
+  `getRecommendedDidCredentials` offers for its next PLC operation. The
+  private key is sealed like signing keys and is in key backups; an
+  account's key is never replaced.
+- `aurora-locus identity publish-kem-keys` puts accounts' `#atproto_kem`
+  keys in their DID documents (a PLC operation signed with this PDS's
+  rotation key, or a hosted did:web's served document, then `#identity`),
+  giving accounts from before KEM keys one first. Accounts this PDS can't
+  update are reported with the reason (`rotation-key-not-held`,
+  `signing-key-not-held`, `did-web`, `tombstoned`) and left out of later
+  runs unless `--retry`; deactivated ones wait until they're active.
+- `com.atproto.server.reserveKemKey`, and an entryway's genesis operations
+  name a KEM key its shard reserved. `submitPlcOperation` refuses an
+  operation naming another KEM key than the account's, or dropping the
+  one its document has (`IncorrectKemKey`). With the new setting
+  `identity.kem_keys_complete`, every operation must keep it, and
+  activation checks the document names it.
+- Space repos (atproto spaces): an account writes records into its repo
+  in any space with `com.atproto.space.createRecord`, `putRecord`,
+  `deleteRecord`, `applyWrites` and `clearRecords` (a `space:` grant, or a
+  full session; never an app password). Each write is one commit: a new
+  rev, the repo's set hash, and an op log entry per record. Writes to a
+  space the account is the authority of need the space to exist here;
+  writes to anyone else's space don't. Referenced blobs become permanent;
+  the published configuration collections can't be written directly.
+  Space writes have their own rate limits (5000 points an hour, 35000 a
+  day; create 3, update 2, delete 1). Nothing reaches the public repo or
+  the firehose.
+- Reading space repos: `getRecord`, `listRecords`, `getLatestCommit`,
+  `listRepoOps`, `getRepo` (STAR), `getBlob`, `listBlobs` and
+  `listSpaces`, by the account itself or by a syncer presenting a space
+  credential, signed for the repo it reads. A syncer must ask for a MAC
+  on commit and record responses; it's keyed with the account's
+  `#atproto_kem` key. `getDelegationToken` and `notifyCredentialsRevoked`.
+  A blob only space records use is never served by the public
+  `com.atproto.sync.getBlob`.
+- Moving space data: `importRepo` (a space repo from its STAR archive),
+  `exportSpaceMeta` and `importSpaceMeta` (a space's configuration and
+  writer set).
+- An admin takes down a space record with `updateSubjectStatus` on its
+  `at:space/` URI: it's hidden from every read, its author's included,
+  and the repo's `getRepo` answers `RecordsTakendown` until it's
+  restored. The consent page describes `space:` grants, with a warning on
+  one that covers every kind of space of every account.
+- Outbound HTTPS trusts the system's certificate store as well as the
+  bundled roots, so a private CA can be added (`SSL_CERT_FILE`).
+- `PDS_DEV_MODE` also applies on a `.test` hostname (reserved for
+  testing, never public), as well as a local one.
+- Hosting spaces: an account here can be a space's authority.
+  `createSpace`, `updateSpace`, `deleteSpace` and `getSpace`, with the
+  personal, member and managed space policies; `memberspace.putMembers`,
+  `removeMembers` and `listMembers`. A policy (and member list) that asks
+  for it is published in the authority's own repo in the space. A deleted
+  space keeps a tombstone (`SpaceDeleted`) until it's created again.
+  Writers' PDSes tell the host about each write (`notifyRepoUpdate`, in
+  process for an account here, retried for 24 hours otherwise); the host
+  checks the writer against the policy (a managed space's app is asked,
+  failing closed with `UpstreamFailure`), keeps the writer set
+  (`listWriters`, `removeWriter`), and tells registered syncers
+  (`notifySpaceUpdate`; expiry and deletion notices retried for 72 hours,
+  by the new `space-notices` job). `authorizeSpaceSync` issues 10-minute
+  space credentials on a user's delegation token and an app's client
+  attestation, as the policy allows. Deletion and lapsed-registration
+  notices are typed `com.atproto.space.notifySpaceUpdate#spaceDeleted` and
+  `#registrationExpired`, as the reference does.
+- The setting `umbrae.app` (off by default) runs Locus as an Umbrae app:
+  its service DID document names an `#umbrae_app` service, and it has an
+  OAuth client identity (`/umbrae/client-metadata.json`, a JWKS) whose key
+  signs its client attestations to space hosts.
+- As an Umbrae app, Locus keeps communities and their members, and
+  answers `com.atproto.managedspace.checkAccess` for its communities'
+  spaces (and in process, when it's their host too): nothing for any
+  account but the community's labeler, which may write; reads only for its
+  own attested client; and only while the space's authority is a writer.
+- `aurora-locus umbrae community put|member|list` (and the admin
+  endpoints `admin.putCommunity`, `admin.setCommunityMember`,
+  `admin.listCommunities`): an operator creates and changes the Umbrae
+  app's communities and names their members and moderators. The
+  `umbrae.app` setting can be seeded from `LOCUS_UMBRAE_APP`.
+- No relay is asked to crawl a `.test` hostname by default, as for a
+  local one.
+- The Umbrae app serves the community membership methods
+  (`tools.umbrae.community.getCommunity`, `listMyCommunities`, `join`,
+  `leave`, `listMembers`, `decide`, `invite`, `remove`,
+  `cancelInvitation`): to an account here through `atproto-proxy`, and to
+  another PDS's members by service auth. Communities join openly, by
+  request or by invitation; moderators manage requests, invitations and
+  removals; an unlisted community is hidden from strangers.
+- The Umbrae app syncs its writers' community spaces (umbrae-sync):
+  `tools.umbrae.community.registerSpace` checks the space's published
+  policy names the app and syncs it at once; hosts' `notifySpaceUpdate`
+  marks a space for the `umbrae-sync` job, which also renews credentials
+  and fetches every repo whole daily. A space on this PDS is read in
+  process.
+- The Umbrae app takes `tools.umbrae.space.putDelegations`: a member of
+  one of its communities hands it their profile and block spaces with
+  delegation tokens, which it syncs before answering `ok`. It answers
+  `wanted` and `callAgainBy` for renewals, drops a copy on a withdraw by
+  its owner or when the owner leaves its last community, and answers
+  `notWanted` to anyone else and for any other kind of space.
+- The Umbrae app serves its communities' records to members:
+  `tools.umbrae.community.listRecords` (feeds, feed generators, lists and
+  their items, starter packs, verifications and list opt-outs, newest
+  first, with references the viewer can't follow removed) and
+  `tools.umbrae.community.getBlob` (a blob a record the viewer may see
+  refers to, fetched from its holder's host). Visibility follows the
+  writers' current roles, the spaces' policies and hidden blocks, checked
+  on every call.
+- The Umbrae app serves members' hidden profiles
+  (`tools.umbrae.actor.getProfile`, `getProfileBlob`), from the profile
+  spaces handed to it, to viewers in an audience it can answer for (its
+  communities' members, or everyone): the profile without its audience
+  list (which only the owner gets), its current status, and their blobs.
+  As a private account's serving app it takes the owner's profile and
+  block spaces too, and shows the profile to its private audience: whoever
+  passes the owner's rules.
+- A community quote of a public post stays attached, and notifies its
+  author, unless the post's postgate turns quoting off. For an author on
+  another PDS, the app reads the postgate from that PDS on its own
+  schedule (first within an hour, then about every six hours), never at
+  the moment a quote is written or read, and counts it as detached until
+  then.
+- The Umbrae app serves `tools.umbrae.notification.*` for its communities:
+  likes, reposts, replies (to the parent's and derived root's authors),
+  quotes, mentions and new posts (for members whose level covers
+  communities), decided live by the same rules as the reads, with gates
+  applied; join requests to moderators, invitations with where they
+  stand, and approvals. `updateSeen` moves a member's seenAt forward, and
+  `putPreferences` keeps its new-post level for 7 days.
+- The Umbrae app serves private accounts: `tools.umbrae.private.register`
+  and `unregister` (it syncs the owner's private space on its own
+  attestation), `requestFollow`, `withdrawRequest`, `unfollow`,
+  `listRequests` (with the approvals an unfollow left behind), `getAccess`
+  and `getAdmitting`, and answers `checkAccess` for private spaces: write
+  only for an account that passes the owner's rules. The rules use the
+  owner's approvals, public follows and blocks from the AppView, and
+  hidden blocks; an input it can't get, and `#list`, grant nothing.
+  It serves the private read surface (`getRecords` in either URI form,
+  `listRecords`, `listInteractions`, `getPostThread`, `getBlob`): each
+  record decided by the owner's rules for the viewer, with references it
+  can't follow removed and block notices where only a block hides one.
+  `getTimeline` merges the posts and reposts of the private accounts that
+  feed the caller (itself, and those it may see and follows). Its
+  notifications include private spaces: likes, reposts, replies, quotes
+  and mentions shown by each space's rules, follow requests to the owner,
+  and approvals to the follower while it follows.
+- `tools.umbrae.private.move {direction}` moves the signed-in account's
+  posts (with their gates), reposts and likes between its public repo and
+  its private space at the same keys, up to 200 records a call (posts
+  newest first, then reposts, then likes). Each record is written to the
+  other side before its source is deleted; a record the other side
+  refuses stays, is listed in `refused`, and later calls pass it by.
+  Going public keeps what stays private and rewrites the owner's
+  references to their public form. Full-access sessions only.
+- The Umbrae app answers `tools.umbrae.feed.getFeedSkeleton` for its
+  communities' feed generators that name it: the community's posts the
+  viewer may see, newest first, or only its video posts for a video feed.
+- The Umbrae app serves community posts: `getTimeline` (one community or
+  all the caller's, posts and reposts), `getFeedPosts` and `getRecords`,
+  as post views with the community's counts, reply context (roots derived
+  along the parents it holds, with placeholders and block notices),
+  quotes, the viewer's like, repost and reply state, feeds and reply
+  gates. A root's threadgate refuses replies at display time, and the
+  replies it hides are shown only to their authors (they still count).
+  A `!takedown` in a writer's space by its authority or the community's
+  named labeler hides the record from everyone; the labeler's other
+  in-space labels are served on post views.
+  `getPostThread` serves a post with its ancestors and replies, keeping a
+  thread's shape with placeholders, and `listInteractions` a post's
+  replies, quotes, likes and reposts, with block notices for replies and
+  quotes only a block hides. The app keeps each post's derived root after
+  the post goes, so a reply under a deleted parent stays under its real
+  root's gate.
+
+### Security
+
+- Requests for Umbrae's methods (`com.atproto.space.*`,
+  `com.atproto.memberspace.*`, `com.atproto.managedspace.*`) are never
+  forwarded to another service. One Locus has no handler for answers 501
+  `MethodNotImplemented`, with or without an `atproto-proxy` header.
+  Before, they went to the AppView, so their Umbrae records and
+  credentials could have left the server.
+- Umbrae 0.12.0, on the k256/p256 0.14 crates: spaces' KEM keys, space
+  credential keys and the Umbrae app's client key run on the fixed
+  constant-time code for crypto-bigint's timing advisory
+  (RUSTSEC-2026-0387).
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
