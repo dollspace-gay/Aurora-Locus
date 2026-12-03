@@ -306,6 +306,36 @@ pub enum SettingsCmd {
 }
 
 #[derive(Subcommand)]
+pub enum CairnCmd {
+    /// Lets a cairn labeler create its account here without an invite code.
+    Add {
+        /// The labeler's DID.
+        did: String,
+        /// How many accounts it may create here.
+        #[arg(long, default_value_t = locus_http::labeler_access::DEFAULT_CAP)]
+        max_accounts: i64,
+        /// The did:key its requests must be signed with (the key the
+        /// cairn shows for this PDS).
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Changes how many accounts a cairn labeler may create here.
+    SetCap { did: String, max_accounts: i64 },
+    /// Pins the did:key a cairn's requests must be signed with, replacing
+    /// any earlier one.
+    SetKey { did: String, key: String },
+    /// Locks an account a cairn created to that cairn: no sign-in of any
+    /// kind, and every session ends.
+    Manage { account: String },
+    /// Unlocks a managed account (set a password for it afterwards).
+    Release { account: String },
+    /// The registered cairn labelers, their caps and keys.
+    List,
+    /// Stops a cairn labeler from creating accounts here.
+    Remove { did: String },
+}
+
+#[derive(Subcommand)]
 pub enum OperatorCmd {
     /// A new operator (the password is asked for).
     Add {
@@ -811,6 +841,9 @@ pub enum AdminCmd {
     Operator(OperatorCmd),
     #[command(subcommand)]
     Moderation(ModerationCmd),
+    /// Cairn labelers that may create their accounts here.
+    #[command(subcommand)]
+    Cairn(CairnCmd),
     #[command(subcommand)]
     Crawl(CrawlCmd),
     #[command(subcommand)]
@@ -907,6 +940,142 @@ fn subject_query(s: &str, blob: Option<&str>) -> Vec<(String, String)> {
         q(&[("did", s), ("blob", cid)])
     } else {
         q(&[("did", s)])
+    }
+}
+
+async fn cairn(c: &Client, cmd: CairnCmd) -> Result<(), String> {
+    use locus_http::labeler_access::{Entry, SETTING, format_entry, parse_entry, valid_key};
+    let items: Vec<String> = settings(c)
+        .await?
+        .into_iter()
+        .find(|(k, _)| k == SETTING)
+        .and_then(|(_, v)| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let mut cairns: Vec<Entry> = items.iter().filter_map(|i| parse_entry(i)).collect();
+    let save = |cairns: Vec<Entry>| async move {
+        let value: Vec<String> = cairns.iter().map(format_entry).collect();
+        c.call(
+            &format!("{NS}.admin.setSetting"),
+            &[],
+            Some(json!({"key": SETTING, "value": value})),
+        )
+        .await
+        .map(|_| ())
+    };
+    let checked = |did: &str, cap: i64| -> Result<String, String> {
+        let did = did.trim();
+        if parse_entry(did).is_none() {
+            return Err(format!("{did} isn't a DID"));
+        }
+        if cap < 0 {
+            return Err("The cap can't be negative".into());
+        }
+        Ok(did.to_owned())
+    };
+    let checked_key = |key: &str| -> Result<String, String> {
+        let key = key.trim();
+        if valid_key(key) {
+            Ok(key.to_owned())
+        } else {
+            Err(format!("{key} isn't a secp256k1 or P-256 did:key"))
+        }
+    };
+    match cmd {
+        CairnCmd::List => {
+            if cairns.is_empty() {
+                println!("No cairn labelers are registered.");
+            }
+            for e in cairns {
+                let key = e.key.as_deref().unwrap_or("no key pinned");
+                println!("{}  (up to {} accounts; {key})", e.did, e.cap);
+            }
+            Ok(())
+        }
+        CairnCmd::Add {
+            did,
+            max_accounts,
+            key,
+        } => {
+            let did = checked(&did, max_accounts)?;
+            let key = key.as_deref().map(checked_key).transpose()?;
+            if cairns.iter().any(|e| e.did == did) {
+                return Err(format!(
+                    "{did} is already registered; use set-cap or set-key to change it"
+                ));
+            }
+            cairns.push(Entry {
+                did: did.clone(),
+                cap: max_accounts,
+                key: key.clone(),
+            });
+            save(cairns).await?;
+            println!("Registered {did}. It can create up to {max_accounts} labeler accounts here.");
+            if key.is_none() {
+                println!("No key is pinned yet: run set-key with the key the cairn shows.");
+            }
+            Ok(())
+        }
+        CairnCmd::SetCap { did, max_accounts } => {
+            let did = checked(&did, max_accounts)?;
+            let entry = cairns
+                .iter_mut()
+                .find(|e| e.did == did)
+                .ok_or(format!("{did} isn't registered"))?;
+            entry.cap = max_accounts;
+            save(cairns).await?;
+            println!("{did} can create up to {max_accounts} labeler accounts here.");
+            Ok(())
+        }
+        CairnCmd::SetKey { did, key } => {
+            let did = checked(&did, 0)?;
+            let key = checked_key(&key)?;
+            let entry = cairns
+                .iter_mut()
+                .find(|e| e.did == did)
+                .ok_or(format!("{did} isn't registered"))?;
+            entry.key = Some(key.clone());
+            save(cairns).await?;
+            println!("{did}'s requests must now be signed with {key}.");
+            Ok(())
+        }
+        CairnCmd::Remove { did } => {
+            let before = cairns.len();
+            cairns.retain(|e| e.did != did.trim());
+            if cairns.len() == before {
+                return Err(format!("{did} isn't registered"));
+            }
+            save(cairns).await?;
+            println!("Removed {did}. Accounts it manages stay locked until released.");
+            Ok(())
+        }
+        CairnCmd::Manage { account } => {
+            let v = c
+                .call(
+                    locus_http::labeler_access::MANAGE,
+                    &[],
+                    Some(json!({"did": account.trim()})),
+                )
+                .await?;
+            println!(
+                "{} is now managed by {}: no sign-in, and its sessions ended.",
+                account.trim(),
+                v["cairn"].as_str().unwrap_or("its cairn")
+            );
+            Ok(())
+        }
+        CairnCmd::Release { account } => {
+            c.call(
+                locus_http::labeler_access::RELEASE,
+                &[],
+                Some(json!({"did": account.trim()})),
+            )
+            .await?;
+            println!(
+                "Released {}. It has no password: set one with the console's reset-password.",
+                account.trim()
+            );
+            Ok(())
+        }
     }
 }
 
@@ -2029,6 +2198,7 @@ pub async fn run(c: &Client, cmd: AdminCmd) -> Result<(), String> {
                 Ok(())
             }
         },
+        AdminCmd::Cairn(cmd) => cairn(c, cmd).await,
         AdminCmd::Operator(o) => match o {
             OperatorCmd::Add { username, role } => {
                 let pw = secret(&format!("Password for {username} (12 characters or more)"))?;

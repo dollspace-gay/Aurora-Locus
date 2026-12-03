@@ -68,7 +68,10 @@ pub struct CreateAccountInput {
     pub(crate) password: Option<String>,
     pub(crate) recovery_key: Option<String>,
     /// Locus extension, ignored by stock clients: `plc` or `web`.
-    locus_did_method: Option<String>,
+    pub(crate) locus_did_method: Option<String>,
+    /// Set only in-process, for a registered cairn labeler: no invite needed.
+    #[serde(skip)]
+    pub(crate) skip_invite: bool,
 }
 
 /// Disposable-address domains (the list the reference uses, CC0;
@@ -223,7 +226,7 @@ pub async fn create_account(
     };
     let snap = s.snapshot();
     let invite = input.invite_code.clone();
-    if snap.bool("accounts.invite_required") && invite.is_none() {
+    if snap.bool("accounts.invite_required") && invite.is_none() && !input.skip_invite {
         return Err(XrpcError::named(
             "InvalidInviteCode",
             "No invite code provided",
@@ -523,6 +526,7 @@ pub(crate) async fn check_password(
     account: &Account,
     pw: &str,
 ) -> XrpcResult<Option<Credential>> {
+    crate::labeler_access::refuse_managed(s, &account.did).await?;
     if let Some(hash) = &account.password_hash
         && password::verify(pw, hash)
     {
@@ -710,6 +714,11 @@ pub async fn refresh_session(
         crate::error::no_body(&body)?;
     }
     let (tokens, did) = s.sessions.refresh(token).await?;
+    if s.store.managed_by(&did).await?.is_some() {
+        // A managed account keeps no session: the one just made ends too.
+        crate::labeler_access::end_sessions(&s, &did).await?;
+        return Err(crate::labeler_access::managed_error());
+    }
     let account = s.store.account_by_did(&did).await?.ok_or_else(|| {
         XrpcError::new(
             StatusCode::FORBIDDEN,
@@ -755,6 +764,7 @@ pub async fn create_app_password(
         auth::forbid(auth::OAUTH_UNSUPPORTED),
     )
     .await?;
+    crate::labeler_access::refuse_managed(&s, &authed.did).await?;
     let name = input.name.trim();
     if name.is_empty() || name.len() > 32 {
         return Err(XrpcError::invalid_request("Invalid app password name"));

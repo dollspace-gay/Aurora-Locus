@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Cairn labelers can be registered with `aurora-locus cairn add <did>`
+  (`list`, `set-cap`, `remove`; the `moderation.cairn_labelers` setting on
+  the console's Moderation page), or with the "Trust this cairn" checkbox
+  on the moderation and report service DID cards, which moves the trust
+  when the DID changes. A registered cairn creates its labeler
+  accounts with `app.nearhorizon.locus.createLabelerAccount`, without an
+  invite code, up to its cap (5 unless set). The labeler's DID still proves
+  it owns the account, as `createAccount` requires for an existing DID.
+  `app.nearhorizon.locus.getLabelerAccess` tells a cairn whether it is
+  registered and how many accounts it has left. After each account, Locus
+  calls the cairn's `tools.cairn.labeler.notifyAccountCreated`, so it can
+  spot an account it didn't ask for.
+  `app.nearhorizon.locus.deleteLabelerAccount` deletes an account the cairn
+  created, as `deleteAccount` does but with no password or email token.
+  Each cairn's requests can be pinned to a key of its own (`cairn add
+  --key`, `cairn set-key`): its tokens are then checked against that key
+  alone, never its DID document, and bind each request body with
+  `bodyHash`. Until a key is pinned, tokens must come from the cairn's
+  `#atproto_labeler` service and its label key. Every token works once and
+  lives at most five minutes.
+  Accounts a cairn creates are managed by it: no password, and no sign-in
+  of any kind (password, app password, OAuth, refresh, email or password
+  changes) once activated. The cairn writes their labeler and profile
+  records and report reasons (`app.nearhorizon.locus.putLabelerRecord`,
+  `deleteLabelerRecord`)
+  and uploads their images (`uploadLabelerBlob`), and Locus reports each
+  write back through `tools.cairn.labeler.notifyRecordWritten`. `aurora-locus
+  cairn manage` locks an older account to its cairn; `cairn release`
+  unlocks one. A cairn also writes and deletes the account's verifications
+  (`app.bsky.graph.verification`) and badges
+  (`app.nearhorizon.verification.badge`), each at a TID it picks.
+- A `createReport` proxied for an OAuth session carries the session's
+  client in the service JWT's `client_id` claim, so a labeler can take
+  reports only from the apps it chooses. Password sessions and other
+  proxied methods leave it out.
+
+### Changed
+
+- The console and portal are easier to move around: nested pages show a
+  breadcrumb trail and a link back up, saves return to the card they were
+  made in, and a failed action shows its whole page with the problem
+  instead of an empty one. Saving in a card now updates that card in place
+  without reloading the page (the built-in script, with its integrity
+  hash); removals ask first. Every form still works without JavaScript.
+
+### Security
+
+- lettre 0.11.25 (SMTP reply injection, dot-stuffing and quoted-address
+  fixes: RUSTSEC-2026-0560 to 0565) and url 2.5.9 (RUSTSEC-2026-0592).
+  RUSTSEC-2026-0620 (curve25519-dalek's AVX-512 backend) is ignored: that
+  backend builds only on a nightly compiler, never in Locus.
+
 ## [0.1.3] - 2026-11-12
 
 ### Added

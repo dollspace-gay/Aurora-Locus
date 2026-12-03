@@ -382,6 +382,20 @@ The pages are server-rendered HTML with all assets built into the binary.
 They load nothing from a CDN, work without JavaScript for core actions, and
 use a strict content security policy.
 
+In the console and the portal, a nested page (an account, its deletion, a
+confirmation) shows a breadcrumb trail and a link one level up, and every
+save lands back on the card it was made in (`#` its id). Signed-in pages
+load the one built-in script (with its integrity hash; the page's policy
+allows scripts from this site only): a form in a card then saves in place,
+replacing just that card with its new state and its notice or error, what
+was typed kept on an error, and parts elsewhere that the change affects
+updated too. Removals ask first. Forms that lead somewhere else on purpose
+stay full page loads: signing in and out, the theme and branding, wizard
+steps, and anything that shows a secret once (new invite codes, API
+tokens, app passwords, a sign-in code app's key). A new item opens its own
+page; a removal returns to the list. Without JavaScript every form posts
+and redirects as before.
+
 ### Operators and roles
 
 Operators are separate from atproto accounts. Each has a username, a
@@ -478,6 +492,7 @@ shared advisory lock. `migrate storage` and `import reference-pds` accept
 | `settings get/set/list/export/import` | Runtime settings |
 | `operator add [--role] / remove / list / reset-password / set-role` | Operators |
 | `moderation status/takedown/restore` | Subject status of accounts, records and blobs |
+| `cairn add <did> [--max-accounts] [--key] / set-cap <did> <n> / set-key <did> <did:key> / list / remove <did> / manage <account> / release <account>` | [Cairn labelers](#cairn-labelers) that may create accounts here |
 | `crawl request` | Ask every relay to crawl now |
 | `jobs list / run <name> / pause <name> [--resume]` | Background jobs |
 | `kryphocron status / rotate-now / audit` | Private-tier controls |
@@ -500,6 +515,107 @@ shared advisory lock. `migrate storage` and `import reference-pds` accept
 
 Every `aurora-locus <command> --help` lists its flags. The reference's
 `pdsadmin` operations all have equivalents, so existing habits translate.
+
+### Cairn labelers
+
+A cairn labeler registered with
+`cairn add <did>` can create its labeler accounts here without an invite
+code, up to its cap (5 unless `--max-accounts` or `set-cap` says otherwise;
+every account it has created counts). Other moderation services can't use
+this. The console's `moderation.service_did` and
+`moderation.report_service_did` cards have a "Trust this cairn" checkbox
+and cap that register the DID they name. Saving a new DID while it's
+checked moves the trust to the new one, unless the other card still names
+the old one. The cairn's DID to register is its labeler's: the one it signs
+requests as.
+
+Each cairn should have a key pinned: `cairn add <did> --key did:key:z…` or
+`cairn set-key <did> <did:key>`, with the key the cairn shows for this PDS
+(secp256k1 or P-256). The key is stored in the cairn's entry, after its cap.
+Every request a cairn makes is a service JWT with `lxm` the method, a `jti`
+(each token works once) and at most five minutes to live:
+
+- **Key pinned:** `iss` is the bare DID and the token is checked against
+  the pinned key alone. The DID document isn't read, so a takeover of the
+  cairn's domain or of an account on its DID can't act as it. Every POST's
+  token carries `bodyHash`, the base64url (no padding) SHA-256 of the exact
+  body; a mismatch or a missing one is 401 `BadJwtBodyHash`.
+- **No key yet:** `iss` must be `<did>#atproto_labeler`, checked against
+  the DID document's `#atproto_label` key; a bare `iss` is 401 `BadJwtIss`.
+  `bodyHash` is checked when present.
+
+A wrong key is 401 `BadJwtSignature`. A cairn calls:
+
+- `app.nearhorizon.locus.getLabelerAccess` (GET). It answers
+  `{registered, cap, used, handleDomains}`, or 403 `NotRegisteredLabeler`.
+- `app.nearhorizon.locus.createLabelerAccount` (POST), with the same kind of
+  token and `{did, handle, email, didProof}` (a `password` is ignored).
+  `didProof` is the token `createAccount` takes for an existing DID, signed
+  by that DID's current key, so the labeler's DID still proves it owns the
+  account. The account starts deactivated and is managed by the cairn (see
+  below). The answer gives a session, the repo `signingKey` to put in the
+  DID document as `#atproto`, and `pdsEndpoint`; the cairn then calls
+  `activateAccount`, which ends that session. Past the cap it is 403
+  `LabelerAccountCapReached`; a bad `didProof` is 401 `InvalidDidProof`.
+- `app.nearhorizon.locus.deleteLabelerAccount` (POST), with the same kind of
+  token and `{did}`. Deletes an account this cairn created here, the same
+  way `deleteAccount` does: repo, blobs and sessions are removed, and
+  `#account deleted` is announced. It needs no password or email token. An
+  account the cairn didn't create is 403 `NotCreatedByThisCairn`; one
+  that's already gone is 404 `AccountNotFound`, so a retry is safe. The
+  deletion is in the audit log as `labeler.deleteAccount`, and a deleted
+  account still counts toward the cap.
+
+After each account, Locus calls the cairn's
+`tools.cairn.labeler.notifyAccountCreated` (at its `#atproto_labeler`
+endpoint, with a service JWT from this PDS) with `{did, handle, createdAt,
+pds}`, retrying for about an hour and a half. Each account is also in the
+audit log as `labeler.createAccount`.
+
+**Managed accounts.** An account a cairn creates is managed by it: it has
+no password, and every way in answers 400 `AccountManaged` (password
+sign-in, app passwords, refreshing a session, email and password changes,
+the email-code account delete, an operator's password reset); OAuth sign-in
+is refused, and a password-reset request sends no mail. Its cairn writes it
+instead, with a pinned key (403 `KeyNotPinned` without one), only for
+accounts it manages (403 `NotManagedByThisCairn` otherwise):
+
+- `app.nearhorizon.locus.putLabelerRecord` (POST) `{did, collection, rkey,
+  record, swapRecord?}` (`null` = it must not exist yet) and
+  `deleteLabelerRecord` (POST) `{did, collection, rkey, swapRecord?}`: only
+  `app.bsky.labeler.service`, `app.bsky.actor.profile` and the report
+  reasons `tools.cairn.report.reasonSet`, at `self`, and the account's
+  verifications `app.bsky.graph.verification` and badges
+  `app.nearhorizon.verification.badge`, each at a TID the cairn picks (400
+  `CollectionNotAllowed` for any other collection, 400 `InvalidRequest`
+  for the wrong kind of key). The labeler, profile and verification
+  records are validated against their lexicons. The reason set, whose
+  lexicon is the cairn's, must have its `$type` and be at most 64 KB. A
+  badge must have its `$type`, a `subject` DID and `createdAt`, and be at
+  most 16 KB; other fields pass as they are (400 `InvalidRecord`). They
+  answer `{uri, cid}` and `{}`.
+- `app.nearhorizon.locus.uploadLabelerBlob?did=` (POST, the bytes as the
+  body; `bodyHash` covers them): a PNG or JPEG of at most 1,000,000 bytes,
+  30 an hour per account. It answers `{blob}`, as `uploadBlob` does; a blob
+  no record uses is cleaned up.
+
+After each write Locus calls the cairn's
+`tools.cairn.labeler.notifyRecordWritten` with `{did, op: "put" | "delete"
+| "blob", collection?, rkey?, cid?, at}`, so it can spot a write it didn't
+make. An admin can lock an older account a cairn created with `aurora-locus
+cairn manage <account>`, or unlock one with `cairn release <account>` (it
+then has no password until an operator sets one); the cairn hears of a
+release through `tools.cairn.labeler.notifyAccountReleased {did, at}`. Both
+are in the audit log. After `cairn remove`, the cairn's calls are refused,
+and its accounts stay locked until released.
+
+When Locus proxies `com.atproto.moderation.createReport` for an OAuth
+session, the service JWT it signs for the labeler carries the session's
+client in a `client_id` claim (the client ID, as the client registered
+it). A labeler can use it to take reports only from the apps it chooses.
+Sessions with no OAuth client (passwords, app passwords) and every other
+proxied method leave it out. This applies to every labeler, registered or
+not.
 
 ### Importing a reference PDS
 
