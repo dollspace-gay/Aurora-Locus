@@ -28,3 +28,13 @@ CREATE TABLE umbrae_follow_approved (
     at     BIGINT NOT NULL,
     PRIMARY KEY (owner, did)
 );
+
+-- Records tools.umbrae.private.move left where they were because the other
+-- side refused them, so later calls move past them.
+CREATE TABLE umbrae_move_refused (
+    did         TEXT NOT NULL,
+    direction   TEXT NOT NULL CHECK (direction IN ('private', 'public')),
+    collection  TEXT NOT NULL,
+    rkey        TEXT NOT NULL,
+    PRIMARY KEY (did, direction, collection, rkey)
+);

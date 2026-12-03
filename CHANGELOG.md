@@ -146,6 +146,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   notifications include private spaces: likes, reposts, replies, quotes
   and mentions shown by each space's rules, follow requests to the owner,
   and approvals to the follower while it follows.
+- `tools.umbrae.private.move {direction}` moves the signed-in account's
+  posts (with their gates), reposts and likes between its public repo and
+  its private space at the same keys, up to 200 records a call (posts
+  newest first, then reposts, then likes). Each record is written to the
+  other side before its source is deleted; a record the other side
+  refuses stays, is listed in `refused`, and later calls pass it by.
+  Going public keeps what stays private and rewrites the owner's
+  references to their public form. Full-access sessions only.
 - The Umbrae app answers `tools.umbrae.feed.getFeedSkeleton` for its
   communities' feed generators that name it: the community's posts the
   viewer may see, newest first, or only its video posts for a video feed.

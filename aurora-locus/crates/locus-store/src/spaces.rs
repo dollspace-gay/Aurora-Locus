@@ -2808,3 +2808,47 @@ impl Store {
         )
     }
 }
+
+impl Store {
+    /// The records a move in `direction` refused: (collection, rkey).
+    pub async fn move_refused(
+        &self,
+        did: &str,
+        direction: &str,
+    ) -> CoreResult<Vec<(String, String)>> {
+        on_pool!(
+            self,
+            "SELECT collection, rkey FROM umbrae_move_refused WHERE did = $1 AND direction = $2",
+            |q, ex| sqlx::query_as(q)
+                .bind(did)
+                .bind(direction)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+
+    /// Notes a record a move refused.
+    pub async fn put_move_refused(
+        &self,
+        did: &str,
+        direction: &str,
+        collection: &str,
+        rkey: &str,
+    ) -> CoreResult<()> {
+        on_pool!(
+            self,
+            "INSERT INTO umbrae_move_refused (did, direction, collection, rkey) \
+             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+            |q, ex| sqlx::query(q)
+                .bind(did)
+                .bind(direction)
+                .bind(collection)
+                .bind(rkey)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+}

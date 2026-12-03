@@ -457,6 +457,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(spaces::app::routes())
         .merge(spaces::community::routes())
         .merge(spaces::appsync::routes())
+        .merge(spaces::moving::routes())
         // Every other XRPC method goes to another service.
         .route("/xrpc/{nsid}", axum::routing::any(pipethrough::proxy))
         // A grouped operator method's role, before its body is parsed.

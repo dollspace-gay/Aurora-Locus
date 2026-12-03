@@ -3686,3 +3686,131 @@ async fn the_app_keeps_a_private_accounts_followers() {
         (StatusCode::BAD_REQUEST, Some("AccountNotFound"))
     );
 }
+
+/// tools.umbrae.private.move: an account's posts and likes go into its
+/// private space at the same keys and leave the public repo, then come
+/// back; with no private space, nothing moves.
+#[tokio::test]
+async fn an_account_moves_its_records_private_and_back() {
+    let h = harness(false).await;
+    let (did, jwt) = account(&h, "mover").await;
+    let mv = |direction: &str| {
+        let (h, jwt) = (&h, jwt.clone());
+        let body = json!({ "direction": direction });
+        async move { h.post("tools.umbrae.private.move", Some(&jwt), body).await }
+    };
+    let (st, v) = mv("private").await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("SpaceNotFound"))
+    );
+
+    let mut posts = Vec::new();
+    for (text, rkey) in [("one", "3mbaaaaaaa3a2"), ("two", "3mbaaaaaaa4a2")] {
+        let (st, v) = h
+            .post(
+                "com.atproto.repo.createRecord",
+                Some(&jwt),
+                json!({"repo": did, "collection": "app.bsky.feed.post", "rkey": rkey,
+                       "record": {"$type": "app.bsky.feed.post", "text": text, "createdAt": "2026-12-03T00:00:00.000Z"}}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        posts.push(v);
+    }
+    let (st, v) = h
+        .post(
+            "com.atproto.repo.createRecord",
+            Some(&jwt),
+            json!({"repo": did, "collection": "app.bsky.feed.like",
+                   "record": {"$type": "app.bsky.feed.like", "subject": {"uri": posts[0]["uri"], "cid": posts[0]["cid"]},
+                              "createdAt": "2026-12-03T00:00:00.000Z"}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createSpace",
+            Some(&jwt),
+            json!({"spaceType": "tools.umbrae.private", "skey": "self", "policy": {
+                "$type": "com.atproto.managedspace.policy", "managingApp": "did:web:app.example#umbrae_app",
+                "publishPolicy": true}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let space = v["space"].as_str().unwrap().to_owned();
+    let public = |collection: &str| {
+        let (h, q) = (
+            &h,
+            format!("/xrpc/com.atproto.repo.listRecords?repo={did}&collection={collection}"),
+        );
+        async move {
+            let (_, v) = h.call("GET", &q, None, None).await;
+            v["records"].as_array().unwrap().len()
+        }
+    };
+    let private = |collection: &str| {
+        let (h, jwt) = (&h, jwt.clone());
+        let q = format!(
+            "/xrpc/com.atproto.space.listRecords?space={}&repo={did}&collection={collection}",
+            q(&space)
+        );
+        async move {
+            let (_, v) = h.call("GET", &q, Some(&jwt), None).await;
+            v["records"].as_array().map_or(0, Vec::len)
+        }
+    };
+
+    let (st, v) = mv("private").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        (v["moved"].as_i64(), v["done"].as_bool()),
+        (Some(3), Some(true)),
+        "{v}"
+    );
+    assert_eq!(
+        (
+            public("app.bsky.feed.post").await,
+            public("app.bsky.feed.like").await
+        ),
+        (0, 0)
+    );
+    assert_eq!(
+        (
+            private("app.bsky.feed.post").await,
+            private("app.bsky.feed.like").await
+        ),
+        (2, 1)
+    );
+    let (_, v) = mv("private").await;
+    assert_eq!(
+        (v["moved"].as_i64(), v["done"].as_bool()),
+        (Some(0), Some(true)),
+        "idempotent: {v}"
+    );
+
+    let (st, v) = mv("public").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        (v["moved"].as_i64(), v["done"].as_bool()),
+        (Some(3), Some(true)),
+        "{v}"
+    );
+    assert_eq!(
+        (
+            public("app.bsky.feed.post").await,
+            public("app.bsky.feed.like").await
+        ),
+        (2, 1)
+    );
+    assert_eq!(private("app.bsky.feed.post").await, 0);
+    let (_, v) = h
+        .call(
+            "GET",
+            &format!("/xrpc/com.atproto.repo.getRecord?repo={did}&collection=app.bsky.feed.post&rkey=3mbaaaaaaa3a2"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(v["value"]["text"], "one", "same key, same record: {v}");
+}

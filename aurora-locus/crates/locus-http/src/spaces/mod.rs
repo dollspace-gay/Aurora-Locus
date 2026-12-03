@@ -14,6 +14,7 @@ pub mod community_read;
 pub mod handoff;
 pub mod host;
 pub mod migrate;
+pub mod moving;
 pub mod notifications;
 pub mod notify;
 pub mod private;
