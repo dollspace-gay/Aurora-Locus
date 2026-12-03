@@ -25,6 +25,9 @@ use crate::error::{XrpcError, XrpcResult};
 use crate::state::AppState;
 
 const NS: &str = "tools.umbrae.community.";
+/// The hidden profile reads, served alongside.
+const PROFILE: &str = "tools.umbrae.actor.getProfile";
+const PROFILE_BLOB: &str = "tools.umbrae.actor.getProfileBlob";
 /// The delegation handoff, served alongside.
 const HANDOFF: &str = "tools.umbrae.space.putDelegations";
 
@@ -139,6 +142,10 @@ async fn answer(
     use super::community_read as read;
     let v = match lxm.strip_prefix(NS).unwrap_or_default() {
         "getBlob" => return read::get_blob(s, caller, params(uri)?).await,
+        _ if lxm == PROFILE_BLOB => {
+            return super::profile::get_profile_blob(s, caller, params(uri)?).await;
+        }
+        _ if lxm == PROFILE => super::profile::get_profile(s, caller, params(uri)?).await,
         "listRecords" => read::list_records(s, caller, params(uri)?).await,
         "getRecords" => super::community_posts::get_records(s, caller, uri).await,
         "getTimeline" => super::community_posts::get_timeline(s, caller, params(uri)?).await,
@@ -618,4 +625,6 @@ pub fn routes() -> axum::Router<Arc<AppState>> {
         r = r.route(&format!("/xrpc/{NS}{m}"), post(handle));
     }
     r.route(&format!("/xrpc/{HANDOFF}"), post(handle))
+        .route(&format!("/xrpc/{PROFILE}"), get(handle))
+        .route(&format!("/xrpc/{PROFILE_BLOB}"), get(handle))
 }

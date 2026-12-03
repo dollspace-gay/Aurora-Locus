@@ -2799,3 +2799,138 @@ async fn the_app_serves_community_posts() {
         "still refused after its parent went: {v}"
     );
 }
+
+/// A member's hidden profile, handed to the app: shown to the community's
+/// members it lists, without the audience list, and to the owner with it;
+/// its avatar likewise; nothing to anyone else.
+#[tokio::test]
+async fn the_app_shows_a_members_profile_to_its_audience() {
+    let h = harness(false).await;
+    h.state
+        .settings
+        .set("umbrae.app", json!(true), "test")
+        .await
+        .unwrap();
+    let (_, metadata) = h
+        .call("GET", "/umbrae/client-metadata.json", None, None)
+        .await;
+    let (_, jwks) = h.call("GET", "/umbrae/jwks.json", None, None).await;
+    let client_id = crate::spaces::app::client_id(&h.state);
+    h.state.oauth_clients.seed(&client_id, metadata.clone());
+    h.state
+        .oauth_clients
+        .seed(metadata["jwks_uri"].as_str().unwrap(), jwks);
+    let app = crate::spaces::app::service_ref(&h.state);
+    h.state
+        .store
+        .put_community(&club("club", "open", true, &app))
+        .await
+        .unwrap();
+    let (owner, owner_jwt) = account(&h, "profowner").await;
+    let (viewer, viewer_jwt) = account(&h, "profviewer").await;
+    let (_, stranger_jwt) = account(&h, "profstranger").await;
+    for did in [&owner, &viewer] {
+        h.state
+            .store
+            .put_community_member("club", did, "reader", false)
+            .await
+            .unwrap();
+    }
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createSpace",
+            Some(&owner_jwt),
+            json!({"spaceType": "tools.umbrae.space", "skey": "profile", "policy": {
+                "$type": "com.atproto.memberspace.policy", "publishPolicy": true, "publishMembers": true}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let space = v["space"].as_str().unwrap().to_owned();
+    let avatar = h.upload(&owner_jwt, b"\x89PNG me", "image/png").await;
+    let cid = avatar["ref"]["$link"].as_str().unwrap().to_owned();
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createRecord",
+            Some(&owner_jwt),
+            json!({"space": space, "repo": owner, "collection": "tools.umbrae.profile", "rkey": "self",
+                   "record": {"$type": "tools.umbrae.profile", "displayName": "Owner", "avatar": avatar,
+                              "createdAt": "2026-12-02T00:00:00.000Z",
+                              "audiences": [{"$type": "tools.umbrae.profile#communityAudience",
+                                             "community": {"app": app, "key": "club"}}]}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (_, v) = h
+        .call(
+            "GET",
+            &format!(
+                "/xrpc/com.atproto.space.getDelegationToken?space={}",
+                q(&space)
+            ),
+            Some(&owner_jwt),
+            None,
+        )
+        .await;
+    let token = v["token"].as_str().unwrap().to_owned();
+    let (st, v, _) = app_call(
+        &h,
+        "tools.umbrae.space.putDelegations",
+        &owner_jwt,
+        "",
+        Some(json!({"delegations": [{"space": space, "token": token}]})),
+    )
+    .await;
+    assert_eq!(
+        (st, &v["results"][0]["status"]),
+        (StatusCode::OK, &json!("ok")),
+        "{v}"
+    );
+
+    let profile = |jwt: &str| {
+        let (h, jwt, q) = (&h, jwt.to_owned(), format!("?actor={owner}"));
+        async move {
+            let (st, v, _) = app_call(h, "tools.umbrae.actor.getProfile", &jwt, &q, None).await;
+            (st, v)
+        }
+    };
+    let (st, v) = profile(&viewer_jwt).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["profile"]["displayName"], "Owner");
+    assert!(
+        v["profile"].get("audiences").is_none(),
+        "the list is the owner's: {v}"
+    );
+    let (_, v) = profile(&owner_jwt).await;
+    assert!(v["profile"]["audiences"].is_array(), "{v}");
+    let (st, v) = profile(&stranger_jwt).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("ProfileNotFound"))
+    );
+
+    let blob = |jwt: &str| {
+        let (h, jwt, q) = (&h, jwt.to_owned(), format!("?actor={owner}&cid={cid}"));
+        async move {
+            let (st, v, headers) =
+                app_call(h, "tools.umbrae.actor.getProfileBlob", &jwt, &q, None).await;
+            (st, v, headers)
+        }
+    };
+    let (st, v, headers) = blob(&viewer_jwt).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(headers["content-type"], "image/png");
+    let (st, v, _) = blob(&stranger_jwt).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("ProfileNotFound"))
+    );
+
+    // The viewer leaves: no longer in the audience.
+    h.state
+        .store
+        .remove_community_member("club", &viewer)
+        .await
+        .unwrap();
+    let (st, _) = profile(&viewer_jwt).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+}

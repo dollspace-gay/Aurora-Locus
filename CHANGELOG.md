@@ -129,6 +129,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quotes only a block hides. The app keeps each post's derived root after
   the post goes, so a reply under a deleted parent stays under its real
   root's gate.
+- The Umbrae app serves members' hidden profiles
+  (`tools.umbrae.actor.getProfile`, `getProfileBlob`), from the profile
+  spaces handed to it, to viewers in an audience it can answer for (its
+  communities' members, or everyone): the profile without its audience
+  list (which only the owner gets), its current status, and their blobs.
 
 ### Security
 

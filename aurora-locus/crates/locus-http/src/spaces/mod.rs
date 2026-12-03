@@ -15,6 +15,7 @@ pub mod handoff;
 pub mod host;
 pub mod migrate;
 pub mod notify;
+pub mod profile;
 pub mod read;
 pub mod write;
 

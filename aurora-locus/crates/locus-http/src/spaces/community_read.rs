@@ -63,6 +63,46 @@ pub(crate) struct Ctx {
     hidden: BTreeMap<String, BTreeSet<String>>,
 }
 
+impl Ctx {
+    /// What the app knows of `accounts`: each one's status if it's here,
+    /// and the hidden blocks of each whose block space it holds.
+    pub async fn load(s: &AppState, accounts: &BTreeSet<String>) -> XrpcResult<Self> {
+        let mut active = HashMap::new();
+        let mut hidden = BTreeMap::new();
+        for did in accounts {
+            if let Some(a) = s.store.account_by_did(did).await? {
+                active.insert(
+                    did.clone(),
+                    a.status == locus_store::accounts::Status::Active,
+                );
+            }
+            let Ok(blocks) = SpaceRef::new(did, SPACE_TYPE, BLOCKS_SKEY) else {
+                continue;
+            };
+            let held = s
+                .store
+                .synced_records(&blocks.to_string(), Some(did))
+                .await?;
+            if held.is_empty() {
+                continue;
+            }
+            let entries: Vec<(SpaceRecordUri, Map)> = held
+                .iter()
+                .filter_map(|r| {
+                    let uri = SpaceRecordUri::new(blocks.clone(), &r.repo, &r.collection, &r.rkey)
+                        .ok()?;
+                    Some((uri, decode(&r.value)?))
+                })
+                .collect();
+            hidden.insert(
+                did.clone(),
+                access::hidden_blocks(&blocks, entries.iter().map(|(u, m)| (u, m))),
+            );
+        }
+        Ok(Self { active, hidden })
+    }
+}
+
 impl ViewContext for Ctx {
     fn is_active(&self, did: &str) -> Tri {
         match self.active.get(did) {
@@ -98,7 +138,7 @@ pub(crate) struct View {
     pub ctx: Ctx,
 }
 
-fn decode(bytes: &[u8]) -> Option<Map> {
+pub(crate) fn decode(bytes: &[u8]) -> Option<Map> {
     match drisl::decode(bytes).ok()? {
         D::Map(m) => Some(m),
         _ => None,
@@ -167,38 +207,7 @@ impl View {
             accounts.insert(did.clone());
             states.insert(space, state);
         }
-        let mut active = HashMap::new();
-        let mut hidden = BTreeMap::new();
-        for did in &accounts {
-            if let Some(a) = s.store.account_by_did(did).await? {
-                active.insert(
-                    did.clone(),
-                    a.status == locus_store::accounts::Status::Active,
-                );
-            }
-            let Ok(blocks) = SpaceRef::new(did, SPACE_TYPE, BLOCKS_SKEY) else {
-                continue;
-            };
-            let held = s
-                .store
-                .synced_records(&blocks.to_string(), Some(did))
-                .await?;
-            if held.is_empty() {
-                continue;
-            }
-            let entries: Vec<(SpaceRecordUri, Map)> = held
-                .iter()
-                .filter_map(|r| {
-                    let uri = SpaceRecordUri::new(blocks.clone(), &r.repo, &r.collection, &r.rkey)
-                        .ok()?;
-                    Some((uri, decode(&r.value)?))
-                })
-                .collect();
-            hidden.insert(
-                did.clone(),
-                access::hidden_blocks(&blocks, entries.iter().map(|(u, m)| (u, m))),
-            );
-        }
+        let ctx = Ctx::load(s, &accounts).await?;
         let role = members.iter().find(|(d, _)| d == viewer).map(|(_, st)| {
             if st.role == "writer" {
                 locus_umbrae::umbrae::community::Role::Writer
@@ -220,7 +229,7 @@ impl View {
             viewer: viewer.to_owned(),
             states,
             records,
-            ctx: Ctx { active, hidden },
+            ctx,
         })
     }
 
@@ -398,7 +407,7 @@ pub(crate) async fn get_blob(
     }
 }
 
-async fn fetch_blob(
+pub(crate) async fn fetch_blob(
     s: &Arc<AppState>,
     space: &SpaceRef,
     actor: &str,
