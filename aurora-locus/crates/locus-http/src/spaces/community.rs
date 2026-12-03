@@ -29,7 +29,13 @@ const NS: &str = "tools.umbrae.community.";
 const HANDOFF: &str = "tools.umbrae.space.putDelegations";
 
 /// The queries and procedures served here.
-const QUERIES: &[&str] = &["getCommunity", "listMyCommunities", "listMembers"];
+const QUERIES: &[&str] = &[
+    "getCommunity",
+    "listMyCommunities",
+    "listMembers",
+    "listRecords",
+    "getBlob",
+];
 const PROCEDURES: &[&str] = &[
     "join",
     "leave",
@@ -104,7 +110,7 @@ async fn handle(
         }
         Ok(Caller::Here(did)) => {
             let mut res = match answer(&s, &lxm, &did, &uri, &body).await {
-                Ok(v) => Json(v).into_response(),
+                Ok(r) => r,
                 Err(e) => e.into_response(),
             };
             let h = res.headers_mut();
@@ -124,8 +130,11 @@ async fn answer(
     caller: &str,
     uri: &Uri,
     body: &[u8],
-) -> XrpcResult<Value> {
-    match lxm.strip_prefix(NS).unwrap_or_default() {
+) -> XrpcResult<Response> {
+    use super::community_read as read;
+    let v = match lxm.strip_prefix(NS).unwrap_or_default() {
+        "getBlob" => return read::get_blob(s, caller, params(uri)?).await,
+        "listRecords" => read::list_records(s, caller, params(uri)?).await,
         "getCommunity" => get_community(s, caller, params(uri)?).await,
         "listMyCommunities" => list_my_communities(s, caller, params(uri)?).await,
         "listMembers" => list_members(s, caller, params(uri)?).await,
@@ -142,7 +151,8 @@ async fn answer(
             "MethodNotImplemented",
             "Method Not Implemented",
         )),
-    }
+    }?;
+    Ok(Json(v).into_response())
 }
 
 fn params<T: DeserializeOwned>(uri: &Uri) -> XrpcResult<T> {

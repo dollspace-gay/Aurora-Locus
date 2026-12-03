@@ -281,7 +281,7 @@ async fn authorize(
         .ok_or(SyncError::Malformed("credential"))
 }
 
-async fn held_credential(s: &AppState, space: &str) -> Option<Credential> {
+pub(crate) async fn held_credential(s: &AppState, space: &str) -> Option<Credential> {
     let bytes = s
         .store
         .get_secret(&credential_secret(space), &s.master_key)

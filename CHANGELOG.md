@@ -109,6 +109,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `wanted` and `callAgainBy` for renewals, drops a copy on a withdraw by
   its owner or when the owner leaves its last community, and answers
   `notWanted` to anyone else and for any other kind of space.
+- The Umbrae app serves its communities' records to members:
+  `tools.umbrae.community.listRecords` (feeds, feed generators, lists and
+  their items, starter packs, verifications and list opt-outs, newest
+  first, with references the viewer can't follow removed) and
+  `tools.umbrae.community.getBlob` (a blob a record the viewer may see
+  refers to, fetched from its holder's host). Visibility follows the
+  writers' current roles, the spaces' policies and hidden blocks, checked
+  on every call.
 
 ### Security
 

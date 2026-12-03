@@ -2350,3 +2350,127 @@ async fn the_app_takes_a_members_profile_by_handoff() {
     assert_eq!(st, StatusCode::OK);
     assert!(h.state.store.synced_space(&space).await.unwrap().is_none());
 }
+
+/// The community reads: listRecords serves a writer's feed to members
+/// only, and getBlob its avatar, fetched from the writer's host with the
+/// app's credential; nothing to anyone else.
+#[tokio::test]
+async fn the_app_serves_community_records_to_members() {
+    let h = harness(false).await;
+    h.state
+        .settings
+        .set("umbrae.app", json!(true), "test")
+        .await
+        .unwrap();
+    let (_, metadata) = h
+        .call("GET", "/umbrae/client-metadata.json", None, None)
+        .await;
+    let (_, jwks) = h.call("GET", "/umbrae/jwks.json", None, None).await;
+    let client_id = crate::spaces::app::client_id(&h.state);
+    h.state.oauth_clients.seed(&client_id, metadata.clone());
+    h.state
+        .oauth_clients
+        .seed(metadata["jwks_uri"].as_str().unwrap(), jwks);
+    let app = crate::spaces::app::service_ref(&h.state);
+    let community = club("club", "open", false, &app);
+    let skey = community.skey.clone();
+    h.state.store.put_community(&community).await.unwrap();
+    let (writer, writer_jwt) = account(&h, "readwriter").await;
+    let (reader, reader_jwt) = account(&h, "readreader").await;
+    let (_, outsider_jwt) = account(&h, "readout").await;
+    for (did, role) in [(&writer, "writer"), (&reader, "reader")] {
+        h.state
+            .store
+            .put_community_member("club", did, role, false)
+            .await
+            .unwrap();
+    }
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createSpace",
+            Some(&writer_jwt),
+            json!({"spaceType": "tools.umbrae.space", "skey": skey, "policy": {
+                "$type": "com.atproto.managedspace.policy", "managingApp": app, "publishPolicy": true}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let space = v["space"].as_str().unwrap().to_owned();
+    let avatar = h.upload(&writer_jwt, b"\x89PNG avatar", "image/png").await;
+    let cid = avatar["ref"]["$link"].as_str().unwrap().to_owned();
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createRecord",
+            Some(&writer_jwt),
+            json!({"space": space, "repo": writer, "collection": "tools.umbrae.feed", "record": {
+                "$type": "tools.umbrae.feed", "name": "Art", "avatar": avatar,
+                "authors": [writer], "createdAt": "2026-12-02T00:00:00.000Z"}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, v, _) = app_call(
+        &h,
+        "tools.umbrae.community.registerSpace",
+        &writer_jwt,
+        "",
+        Some(json!({"key": "club"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+
+    let list = |jwt: &str, query: &str| {
+        let (h, jwt, query) = (&h, jwt.to_owned(), query.to_owned());
+        async move {
+            let (st, v, _) = app_call(
+                h,
+                "tools.umbrae.community.listRecords",
+                &jwt,
+                &format!("?key=club&{query}"),
+                None,
+            )
+            .await;
+            (st, v)
+        }
+    };
+    let (st, v) = list(&reader_jwt, "collection=tools.umbrae.feed").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let records = v["records"].as_array().unwrap();
+    assert_eq!(records.len(), 1, "{v}");
+    assert_eq!(records[0]["author"], json!(writer));
+    assert_eq!(records[0]["value"]["name"], "Art");
+    assert!(v.get("cursor").is_none(), "a short page is the end");
+    let (_, v) = list(&reader_jwt, "collection=app.bsky.feed.post").await;
+    assert_eq!(
+        v["records"],
+        json!([]),
+        "not a collection listRecords serves"
+    );
+    let (st, v) = list(&reader_jwt, "collection=tools.umbrae.feed&limit=0").await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("InvalidRequest"))
+    );
+    let (st, v) = list(&outsider_jwt, "collection=tools.umbrae.feed").await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("CommunityNotFound")),
+        "unlisted, to a stranger"
+    );
+
+    let blob = |jwt: &str| {
+        let (h, jwt, q) = (&h, jwt.to_owned(), format!("?actor={writer}&cid={cid}"));
+        async move {
+            let (st, v, headers) =
+                app_call(h, "tools.umbrae.community.getBlob", &jwt, &q, None).await;
+            (st, v, headers)
+        }
+    };
+    let (st, v, headers) = blob(&reader_jwt).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(headers["content-type"], "image/png");
+    assert_eq!(headers["cache-control"], "private, no-store");
+    let (st, v, _) = blob(&outsider_jwt).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("BlobNotFound"))
+    );
+}
