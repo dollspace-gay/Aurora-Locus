@@ -113,6 +113,21 @@ async fn caller(s: &AppState, headers: &HeaderMap, lxm: &str) -> XrpcResult<Call
             let (iss, _) =
                 crate::auth::service_auth_with(s, headers, lxm, &|aud| aud == me || aud == did)
                     .await?;
+            // A token minted before its account was taken down here isn't
+            // admitted.
+            if let Some(acct) = s.store.account_by_did(&iss).await?
+                && matches!(
+                    acct.status,
+                    locus_store::accounts::Status::Takendown
+                        | locus_store::accounts::Status::Suspended
+                )
+            {
+                return Err(XrpcError::new(
+                    StatusCode::FORBIDDEN,
+                    "NotAdmitted",
+                    "This app doesn't serve the account",
+                ));
+            }
             Ok(Caller::Here(iss))
         }
     }
@@ -652,6 +667,21 @@ async fn register_space(s: &Arc<AppState>, caller: &str, p: KeyParam) -> XrpcRes
         .map_err(|_| XrpcError::invalid_request("invalid community space"))?;
     let space_not_found = || XrpcError::named("SpaceNotFound", "Space not found");
     let uri = space.to_string();
+    // A space hosted here: its policy is checked before any sync, so a
+    // lookalike naming another app is refused without asking that app.
+    if s.store.space(&uri).await?.is_some() {
+        let sound = super::host::active_policy(s, &uri)
+            .await
+            .is_ok_and(|policy| {
+                CommunityRef::new(&app::service_ref(s), &c.key).is_ok_and(|community| {
+                    locus_umbrae::umbrae::space::check_community_policy(&space, &community, &policy)
+                        .is_ok()
+                })
+            });
+        if !sound {
+            return Err(space_not_found());
+        }
+    }
     let was_synced = s.store.synced_space(&uri).await?.is_some();
     let result = super::appsync::start(s, &space).await;
     // The space must hold up as this community's: a published managed

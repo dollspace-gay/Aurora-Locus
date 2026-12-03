@@ -95,6 +95,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `admin.listCommunities`): an operator creates and changes the Umbrae
   app's communities and names their members and moderators. The
   `umbrae.app` setting can be seeded from `LOCUS_UMBRAE_APP`.
+- No relay is asked to crawl a `.test` hostname by default, as for a
+  local one.
 - The Umbrae app serves the community membership methods
   (`tools.umbrae.community.getCommunity`, `listMyCommunities`, `join`,
   `leave`, `listMembers`, `decide`, `invite`, `remove`,

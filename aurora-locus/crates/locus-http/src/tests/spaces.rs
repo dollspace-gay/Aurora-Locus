@@ -2178,6 +2178,31 @@ async fn the_app_syncs_a_writers_community_space() {
         (StatusCode::FORBIDDEN, Some("NotAllowed"))
     );
 
+    // A lookalike at the community's key naming another app is refused
+    // before any sync, without asking that app.
+    let (look, look_jwt) = account(&h, "synclook").await;
+    h.state
+        .store
+        .put_community_member("club", &look, "writer", false)
+        .await
+        .unwrap();
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createSpace",
+            Some(&look_jwt),
+            json!({"spaceType": "tools.umbrae.space", "skey": skey, "policy": {
+                "$type": "com.atproto.managedspace.policy", "managingApp": "did:web:nowhere.test#missing_app",
+                "publishPolicy": true}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, v) = register(&look_jwt).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("SpaceNotFound")),
+        "{v}"
+    );
+
     // A space whose policy isn't published doesn't hold up.
     let (other, other_jwt) = account(&h, "syncother").await;
     h.state
@@ -3324,6 +3349,30 @@ async fn the_app_notifies_community_members() {
     )
     .await;
     assert_eq!(v["count"], 0, "{v}");
+
+    // A community post quoting the writer's public post notifies them.
+    let (st, public_post) = h
+        .post(
+            "com.atproto.repo.createRecord",
+            Some(&a_jwt),
+            json!({"repo": a, "collection": "app.bsky.feed.post",
+                   "record": {"$type": "app.bsky.feed.post", "text": "out loud", "createdAt": "2026-12-02T00:03:00.000Z"}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{public_post}");
+    write(1, "tools.umbrae.post", json!({"$type": "tools.umbrae.post", "text": "look",
+        "createdAt": "2026-12-02T00:04:00.000Z",
+        "embed": {"$type": "app.bsky.embed.record", "record": {"uri": public_post["uri"], "cid": public_post["cid"]}}})).await;
+    sync_all().await;
+    let v = notes(&a_jwt).await;
+    let quote = v["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["reason"] == "quote")
+        .unwrap_or_else(|| panic!("no quote notification: {v}"))
+        .clone();
+    assert_eq!(quote["reasonSubject"], public_post["uri"]);
 
     // A subscriber to new posts hears of one written after it subscribed.
     let v = call(

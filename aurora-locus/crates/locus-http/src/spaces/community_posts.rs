@@ -169,6 +169,14 @@ impl<'v> Index<'v> {
             .collect()
     }
 
+    /// Whether a public post's postgate detaches quotes of it here.
+    fn public_detaches(&self, uri: &str) -> bool {
+        self.view
+            .public_postgates
+            .get(uri)
+            .is_none_or(|g| g.detaches())
+    }
+
     fn root_of(&self, uri: &str) -> String {
         self.roots
             .get(uri)
@@ -307,10 +315,21 @@ impl<'v> Index<'v> {
                         self.placeholder(t)
                     }
                 }
+                // A public post: detached when its postgate says so, or
+                // isn't known; otherwise the client hydrates it.
                 Target::Public(p) => {
-                    json!({"$type": format!("{DEFS}#detachedPost"), "uri": p.to_string(), "detached": true})
+                    if self.public_detaches(&p.to_string()) {
+                        json!({"$type": format!("{DEFS}#detachedPost"), "uri": p.to_string(), "detached": true})
+                    } else {
+                        Value::Null
+                    }
                 }
             };
+            if out["quote"].is_null()
+                && let Value::Object(o) = &mut out
+            {
+                o.remove("quote");
+            }
         }
         let replies = self.replies.get(&u).map_or(0, |r| {
             r.iter()
@@ -1135,11 +1154,13 @@ impl<'v> Index<'v> {
                             };
                             (shown, Some(u.to_string()))
                         }
-                        // A public subject's postgate isn't known here, so a
-                        // quote of it is taken as detached.
-                        Some(Target::Public(p)) => {
-                            (t.reason != NotifyReason::Quote, Some(p.to_string()))
-                        }
+                        // A quote of a public post its postgate detaches (or
+                        // whose postgate isn't known) gives no notification.
+                        Some(Target::Public(p)) => (
+                            t.reason != NotifyReason::Quote
+                                || !self.public_detaches(&p.to_string()),
+                            Some(p.to_string()),
+                        ),
                         None => (true, None),
                     };
                     if t.reason == NotifyReason::Quote

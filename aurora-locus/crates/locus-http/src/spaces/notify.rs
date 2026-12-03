@@ -115,6 +115,7 @@ async fn deliver_repo_update(
     data: &[u8],
 ) -> Delivery {
     let authority = space.authority();
+    let mut moved = false;
     match s.store.account_by_did(authority).await {
         // Hosted here (a deactivated account may have moved away: its
         // spaces are wherever its DID document now says).
@@ -127,10 +128,13 @@ async fn deliver_repo_update(
                 Err(e) => Delivery::Refused(e.message),
             };
         }
-        Ok(_) => {}
+        Ok(Some(_)) => moved = true,
+        Ok(None) => {}
         Err(e) => return Delivery::Retry(e.to_string()),
     }
-    let Ok(Some(doc)) = s.resolve_did_doc(authority, false).await else {
+    // An authority that moved away: its document is read fresh, since a
+    // cached one may still name this PDS.
+    let Ok(Some(doc)) = s.resolve_did_doc(authority, moved).await else {
         return Delivery::Retry("the space's authority doesn't resolve".into());
     };
     let Some(endpoint) =
@@ -138,6 +142,9 @@ async fn deliver_repo_update(
     else {
         return Delivery::Retry("the space's authority has no PDS".into());
     };
+    if moved && endpoint.trim_end_matches('/') == s.public_url.trim_end_matches('/') {
+        return Delivery::Retry("the moved authority's document still names this PDS".into());
+    }
     let key = match s.signing_key(writer).await {
         Ok(k) => k,
         Err(e) => return Delivery::Refused(e.message),

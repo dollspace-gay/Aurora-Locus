@@ -152,6 +152,10 @@ pub(crate) struct View {
     /// The labelers whose labels the app applies for everyone: the
     /// community's named labeler.
     pub trusted: BTreeSet<String>,
+    /// What the app knows of the postgates of public posts quoted here,
+    /// by their URI: read from the author's repo where it's an account
+    /// here; unknown (taken as detached) otherwise.
+    pub public_postgates: HashMap<String, uapp::PublicPostgate>,
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Option<Map> {
@@ -247,6 +251,27 @@ impl View {
             );
         }
         let ctx = Ctx::load(s, &accounts).await?;
+        let mut public_postgates = HashMap::new();
+        for r in &records {
+            let Ok(Some(locus_umbrae::umbrae_lexicons::Record::Post(p))) =
+                locus_umbrae::umbrae_lexicons::validate_record(&r.uri, &r.value)
+            else {
+                continue;
+            };
+            let Some(locus_umbrae::umbrae_lexicons::Target::Public(q)) =
+                p.quote.as_ref().map(|q| &q.target)
+            else {
+                continue;
+            };
+            if q.collection != "app.bsky.feed.post" {
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(e) =
+                public_postgates.entry(q.to_string())
+            {
+                e.insert(public_postgate(s, &q.did, &q.rkey).await?);
+            }
+        }
         let role = members.iter().find(|(d, _)| d == viewer).map(|(_, st)| {
             if st.role == "writer" {
                 locus_umbrae::umbrae::community::Role::Writer
@@ -261,6 +286,7 @@ impl View {
             .into_iter()
             .collect();
         Ok(Self {
+            public_postgates,
             labels: current,
             trusted: community.labeler.iter().cloned().collect(),
             skey: community.skey.clone(),
@@ -296,6 +322,37 @@ impl View {
         };
         uapp::Position::of(created, rec.first_seen, &rec.uri_str)
     }
+}
+
+/// A public post's postgate, as `PublicPostgate`: read from its author's
+/// repo here; unknown for an account elsewhere.
+async fn public_postgate(s: &AppState, did: &str, rkey: &str) -> XrpcResult<uapp::PublicPostgate> {
+    if s.store.account_by_did(did).await?.is_none() {
+        return Ok(uapp::PublicPostgate::Unknown);
+    }
+    let Some((cid, _)) = s
+        .store
+        .record_entry(did, "app.bsky.feed.postgate", rkey)
+        .await?
+    else {
+        return Ok(uapp::PublicPostgate::None);
+    };
+    let Some(bytes) = s.store.block(did, &cid).await? else {
+        return Ok(uapp::PublicPostgate::Unknown);
+    };
+    let disabled = match locus_umbrae::record_value(&bytes) {
+        Ok(D::Map(m)) => {
+            matches!(m.get("embeddingRules"), Some(D::Array(rules)) if rules.iter().any(|r| {
+                matches!(r, D::Map(r) if matches!(r.get("$type"), Some(D::Text(t)) if t == "app.bsky.feed.postgate#disableRule"))
+            }))
+        }
+        _ => return Ok(uapp::PublicPostgate::Unknown),
+    };
+    Ok(if disabled {
+        uapp::PublicPostgate::Disabled
+    } else {
+        uapp::PublicPostgate::None
+    })
 }
 
 /// The community `key` names, as `caller` may read it: missing, or
