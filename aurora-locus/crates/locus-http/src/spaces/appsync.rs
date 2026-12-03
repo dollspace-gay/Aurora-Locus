@@ -311,9 +311,82 @@ pub async fn start(s: &Arc<AppState>, space: &SpaceRef) -> Result<(), SyncError>
     let empty = serde_json::to_string(&SpaceCursor::default()).unwrap_or_default();
     let _ = s
         .store
-        .put_synced_space(&uri, &empty, &us::notify::new_token())
+        .put_synced_space(
+            &uri,
+            space.authority(),
+            false,
+            &empty,
+            &us::notify::new_token(),
+        )
         .await;
     sync(s, space, true).await
+}
+
+/// A handoff: a credential for `space` on a member's delegation `token`
+/// (with the app's attestation, for a space limited by `allowedApps`),
+/// registering for its notifications, then a sync. The newest credential
+/// wins. A space the app never held isn't kept if this fails.
+pub async fn hand_over(s: &Arc<AppState>, space: &SpaceRef, token: &str) -> Result<(), SyncError> {
+    let uri = space.to_string();
+    let empty = serde_json::to_string(&SpaceCursor::default()).unwrap_or_default();
+    let new = s
+        .store
+        .put_synced_space(
+            &uri,
+            space.authority(),
+            true,
+            &empty,
+            &us::notify::new_token(),
+        )
+        .await
+        .unwrap_or(false);
+    let result = async {
+        let row = s
+            .store
+            .synced_space(&uri)
+            .await
+            .ok()
+            .flatten()
+            .ok_or(SyncError::Malformed("not a synced space"))?;
+        let net = Net::new(s);
+        let attestation = app::attestation(s, space.authority())
+            .await
+            .map_err(|_| SyncError::MissingKey("app client key"))?;
+        let notify = us::Notify {
+            endpoint: s.public_url.clone(),
+            token: row.notify_token.clone(),
+        };
+        let cred = us::authorize_with_clock(
+            &net,
+            &Dir(s),
+            space,
+            us::Authorize {
+                delegation: token,
+                attestation: Some(&attestation),
+                notify: Some(&notify),
+            },
+            || now_ms() / 1000,
+        )
+        .await;
+        let cred = match cred {
+            Ok(c) => c,
+            Err(e) => {
+                if !new {
+                    missing(s, &row, &e).await;
+                }
+                return Err(e);
+            }
+        };
+        keep_credential(s, &uri, &cred)
+            .await
+            .map_err(|_| SyncError::Malformed("couldn't keep the credential"))?;
+        sync(s, space, false).await
+    }
+    .await;
+    if result.is_err() && new {
+        stop(s, &uri).await;
+    }
+    result
 }
 
 /// Syncs one space: renews its credential if it needs it (`renew`: a new
@@ -334,6 +407,8 @@ pub async fn sync(s: &Arc<AppState>, space: &SpaceRef, renew: bool) -> Result<()
     };
     let cred = match held {
         Some(c) => c,
+        // Only the next handoff renews a delegated space's credential.
+        None if row.delegated => return Err(SyncError::CredentialExpired),
         None => match authorize(s, &net, space, &row.notify_token).await {
             Ok(c) => {
                 keep_credential(s, &uri, &c)
@@ -498,6 +573,7 @@ pub(crate) async fn published_policy(
 /// Stops syncing a space and drops its copy and credential.
 pub(crate) async fn stop(s: &AppState, space: &str) {
     let _ = s.store.delete_synced_space(space).await;
+    let _ = s.store.clear_handoff_retry(space, None).await;
     let _ = s.store.delete_secret(&credential_secret(space)).await;
 }
 
@@ -510,7 +586,12 @@ pub async fn pass(s: &Arc<AppState>) -> usize {
     let now = now_ms();
     let Ok(rows) = s
         .store
-        .synced_spaces_needing(now / 1000 + RENEW_MARGIN_S, now - FULL_EVERY_MS, PASS_LIMIT)
+        .synced_spaces_needing(
+            now / 1000,
+            now / 1000 + RENEW_MARGIN_S,
+            now - FULL_EVERY_MS,
+            PASS_LIMIT,
+        )
         .await
     else {
         return 0;

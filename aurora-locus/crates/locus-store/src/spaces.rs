@@ -1876,6 +1876,9 @@ impl Store {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncedSpace {
     pub space: String,
+    pub authority: String,
+    /// Read on a member's delegation: renewed only by the next handoff.
+    pub delegated: bool,
     /// umbrae-sync's `SpaceCursor`, as JSON.
     pub cursor: String,
     /// The notification registration's token.
@@ -1897,6 +1900,8 @@ pub struct SyncedSpace {
 type SyncedSpaceRow = (
     String,
     String,
+    bool,
+    String,
     String,
     Option<i64>,
     Option<i64>,
@@ -1911,6 +1916,8 @@ impl From<SyncedSpaceRow> for SyncedSpace {
     fn from(
         (
             space,
+            authority,
+            delegated,
             cursor,
             notify_token,
             expires_at,
@@ -1924,6 +1931,8 @@ impl From<SyncedSpaceRow> for SyncedSpace {
     ) -> Self {
         Self {
             space,
+            authority,
+            delegated,
             cursor,
             notify_token,
             expires_at,
@@ -1937,7 +1946,7 @@ impl From<SyncedSpaceRow> for SyncedSpace {
     }
 }
 
-const SYNCED_SPACE_COLS: &str = "space, cursor, notify_token, expires_at, synced_at, full_at, \
+const SYNCED_SPACE_COLS: &str = "space, authority, delegated, cursor, notify_token, expires_at, synced_at, full_at, \
      host_moved_at, missing_since, unserved, created_at";
 
 /// A record synced from a space.
@@ -1988,17 +1997,22 @@ impl Store {
     pub async fn put_synced_space(
         &self,
         space: &str,
+        authority: &str,
+        delegated: bool,
         cursor: &str,
         notify_token: &str,
     ) -> CoreResult<bool> {
         on_pool!(
             self,
             format!(
-                "INSERT INTO umbrae_synced_space (space, cursor, notify_token, created_at) \
-                 VALUES ($1, $2, $3, {PG_NOW_MS}) ON CONFLICT (space) DO NOTHING"
+                "INSERT INTO umbrae_synced_space \
+                 (space, authority, delegated, cursor, notify_token, created_at) \
+                 VALUES ($1, $2, $3, $4, $5, {PG_NOW_MS}) ON CONFLICT (space) DO NOTHING"
             ),
             |q, ex| sqlx::query(q)
                 .bind(space)
+                .bind(authority)
+                .bind(delegated)
                 .bind(cursor)
                 .bind(notify_token)
                 .execute(ex)
@@ -2054,11 +2068,14 @@ impl Store {
         )
     }
 
-    /// The synced spaces that need work: due, a credential missing or
-    /// expiring before `renew_before` (Unix seconds), or no full fetch since
-    /// `full_before` (ms).
+    /// The synced spaces that need work: due, or no full fetch since
+    /// `full_before` (ms), or (one the app renews itself) a credential
+    /// missing or expiring before `renew_before` (Unix seconds). A delegated
+    /// space only while its credential is good at `now` (Unix seconds): only
+    /// a handoff renews it.
     pub async fn synced_spaces_needing(
         &self,
+        now: i64,
         renew_before: i64,
         full_before: i64,
         limit: i64,
@@ -2066,11 +2083,13 @@ impl Store {
         let rows: Vec<SyncedSpaceRow> = on_pool!(
             self,
             format!(
-                "SELECT {SYNCED_SPACE_COLS} FROM umbrae_synced_space WHERE due \
-                 OR expires_at IS NULL OR expires_at < $1 OR full_at IS NULL OR full_at < $2 \
-                 ORDER BY space LIMIT $3"
+                "SELECT {SYNCED_SPACE_COLS} FROM umbrae_synced_space WHERE \
+                 (delegated AND expires_at > $1 AND (due OR full_at IS NULL OR full_at < $3)) \
+                 OR (NOT delegated AND (due OR expires_at IS NULL OR expires_at < $2 \
+                 OR full_at IS NULL OR full_at < $3)) ORDER BY space LIMIT $4"
             ),
             |q, ex| sqlx::query_as(q)
+                .bind(now)
                 .bind(renew_before)
                 .bind(full_before)
                 .bind(limit)
@@ -2079,6 +2098,69 @@ impl Store {
                 .map_err(db_err)
         )?;
         Ok(rows.into_iter().map(SyncedSpace::from).collect())
+    }
+
+    /// The synced spaces whose authority is `did`.
+    pub async fn synced_spaces_of(&self, did: &str) -> CoreResult<Vec<SyncedSpace>> {
+        let rows: Vec<SyncedSpaceRow> = on_pool!(
+            self,
+            format!(
+                "SELECT {SYNCED_SPACE_COLS} FROM umbrae_synced_space WHERE authority = $1 \
+                 ORDER BY space"
+            ),
+            |q, ex| sqlx::query_as(q)
+                .bind(did)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )?;
+        Ok(rows.into_iter().map(SyncedSpace::from).collect())
+    }
+
+    /// Notes a handoff answered `unavailable`, for the caller's `wanted`.
+    pub async fn put_handoff_retry(&self, space: &str, caller: &str) -> CoreResult<()> {
+        on_pool!(
+            self,
+            format!(
+                "INSERT INTO umbrae_handoff_retry (space, caller, at) VALUES ($1, $2, {PG_NOW_MS}) \
+                 ON CONFLICT (space, caller) DO UPDATE SET at = excluded.at"
+            ),
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .bind(caller)
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// Forgets a space's pending handoffs: one caller's, or everyone's.
+    pub async fn clear_handoff_retry(&self, space: &str, caller: Option<&str>) -> CoreResult<()> {
+        on_pool!(
+            self,
+            "DELETE FROM umbrae_handoff_retry WHERE space = $1 AND ($2 = '' OR caller = $2)",
+            |q, ex| sqlx::query(q)
+                .bind(space)
+                .bind(caller.unwrap_or(""))
+                .execute(ex)
+                .await
+                .map(|_| ())
+                .map_err(db_err)
+        )
+    }
+
+    /// The spaces a caller's handoffs are pending for.
+    pub async fn handoff_retries(&self, caller: &str) -> CoreResult<Vec<String>> {
+        on_pool!(
+            self,
+            "SELECT space FROM umbrae_handoff_retry WHERE caller = $1 ORDER BY at",
+            |q, ex| sqlx::query_scalar(q)
+                .bind(caller)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
     }
 
     /// Notes a new credential for a synced space.

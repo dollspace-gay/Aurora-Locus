@@ -9,6 +9,7 @@ pub mod app;
 pub mod appsync;
 pub mod authorize;
 pub mod community;
+pub mod handoff;
 pub mod host;
 pub mod migrate;
 pub mod notify;

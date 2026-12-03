@@ -7,8 +7,13 @@
 -- host_moved_at: when the authority's host last changed; missing_since:
 -- when the host first answered SpaceNotFound after that; unserved: the copy
 -- is kept but not shown; due: a host said it changed, sync it soon.
+-- delegated: read on a member's delegation (a profile or block space), so
+-- its credential is renewed only by the next handoff, never by the app
+-- alone.
 CREATE TABLE umbrae_synced_space (
     space            TEXT PRIMARY KEY,
+    authority        TEXT NOT NULL,
+    delegated        BOOLEAN NOT NULL DEFAULT FALSE,
     cursor           TEXT NOT NULL,
     notify_token     TEXT NOT NULL,
     expires_at       BIGINT,
@@ -19,6 +24,16 @@ CREATE TABLE umbrae_synced_space (
     unserved         BOOLEAN NOT NULL DEFAULT FALSE,
     due              BOOLEAN NOT NULL DEFAULT FALSE,
     created_at       BIGINT NOT NULL
+);
+CREATE INDEX umbrae_synced_space_authority ON umbrae_synced_space (authority);
+
+-- Handoffs the app answered `unavailable` that haven't landed: listed in
+-- the caller's `wanted` until a handoff for the space succeeds.
+CREATE TABLE umbrae_handoff_retry (
+    space   TEXT NOT NULL,
+    caller  TEXT NOT NULL,
+    at      BIGINT NOT NULL,
+    PRIMARY KEY (space, caller)
 );
 
 -- The records synced from each repo in the space: the value as DRISL

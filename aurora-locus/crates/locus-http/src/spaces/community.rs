@@ -25,6 +25,8 @@ use crate::error::{XrpcError, XrpcResult};
 use crate::state::AppState;
 
 const NS: &str = "tools.umbrae.community.";
+/// The delegation handoff, served alongside.
+const HANDOFF: &str = "tools.umbrae.space.putDelegations";
 
 /// The queries and procedures served here.
 const QUERIES: &[&str] = &["getCommunity", "listMyCommunities", "listMembers"];
@@ -134,6 +136,7 @@ async fn answer(
         "remove" => remove(s, caller, input(body)?).await,
         "cancelInvitation" => cancel_invitation(s, caller, input(body)?).await,
         "registerSpace" => register_space(s, caller, input(body)?).await,
+        _ if lxm == HANDOFF => super::handoff::put_delegations(s, caller, input(body)?).await,
         _ => Err(XrpcError::new(
             StatusCode::NOT_IMPLEMENTED,
             "MethodNotImplemented",
@@ -418,6 +421,7 @@ async fn leave(s: &AppState, caller: &str, p: KeyParam) -> XrpcResult<Value> {
         && st.state != "removed"
     {
         s.store.remove_community_member(&c.key, caller).await?;
+        super::handoff::after_departure(s, caller).await?;
     }
     Ok(json!({}))
 }
@@ -506,6 +510,7 @@ async fn remove(s: &AppState, caller: &str, p: TargetInput) -> XrpcResult<Value>
     s.store
         .set_community_standing(&c.key, &p.did, "removed", &role, false, None)
         .await?;
+    super::handoff::after_departure(s, &p.did).await?;
     Ok(json!({}))
 }
 
@@ -590,5 +595,5 @@ pub fn routes() -> axum::Router<Arc<AppState>> {
     for m in PROCEDURES {
         r = r.route(&format!("/xrpc/{NS}{m}"), post(handle));
     }
-    r
+    r.route(&format!("/xrpc/{HANDOFF}"), post(handle))
 }

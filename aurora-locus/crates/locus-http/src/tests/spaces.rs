@@ -2200,3 +2200,153 @@ async fn the_app_syncs_a_writers_community_space() {
             .is_none()
     );
 }
+
+/// putDelegations at the community app: a member hands over its profile
+/// space, which the app syncs before `ok`; kinds it doesn't take are
+/// `notWanted`, a stranger's handoff too; a withdraw drops the copy, and so
+/// does leaving the app's last community.
+#[tokio::test]
+async fn the_app_takes_a_members_profile_by_handoff() {
+    let h = harness(false).await;
+    h.state
+        .settings
+        .set("umbrae.app", json!(true), "test")
+        .await
+        .unwrap();
+    let (_, metadata) = h
+        .call("GET", "/umbrae/client-metadata.json", None, None)
+        .await;
+    let (_, jwks) = h.call("GET", "/umbrae/jwks.json", None, None).await;
+    let client_id = crate::spaces::app::client_id(&h.state);
+    h.state.oauth_clients.seed(&client_id, metadata.clone());
+    h.state
+        .oauth_clients
+        .seed(metadata["jwks_uri"].as_str().unwrap(), jwks);
+    let app = crate::spaces::app::service_ref(&h.state);
+    h.state
+        .store
+        .put_community(&club("club", "open", true, &app))
+        .await
+        .unwrap();
+    let (member, member_jwt) = account(&h, "handmember").await;
+    let (_, stranger_jwt) = account(&h, "handstranger").await;
+    h.state
+        .store
+        .put_community_member("club", &member, "reader", false)
+        .await
+        .unwrap();
+
+    // The member's profile space, with a profile in it.
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createSpace",
+            Some(&member_jwt),
+            json!({"spaceType": "tools.umbrae.space", "skey": "profile", "policy": {
+                "$type": "com.atproto.memberspace.policy", "publishPolicy": true, "publishMembers": true}}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let space = v["space"].as_str().unwrap().to_owned();
+    let (st, v) = h
+        .post(
+            "com.atproto.space.createRecord",
+            Some(&member_jwt),
+            json!({"space": space, "repo": member, "collection": "com.example.note", "rkey": "self", "record": note("me")}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let token = |jwt: &str| {
+        let (h, jwt, space) = (&h, jwt.to_owned(), space.clone());
+        async move {
+            let (st, v) = h
+                .call(
+                    "GET",
+                    &format!(
+                        "/xrpc/com.atproto.space.getDelegationToken?space={}",
+                        q(&space)
+                    ),
+                    Some(&jwt),
+                    None,
+                )
+                .await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+            v["token"].as_str().unwrap().to_owned()
+        }
+    };
+    let put = |jwt: &str, entries: Value| {
+        let (h, jwt) = (&h, jwt.to_owned());
+        async move {
+            let (st, v, _) = app_call(
+                h,
+                "tools.umbrae.space.putDelegations",
+                &jwt,
+                "",
+                Some(json!({ "delegations": entries })),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+            v
+        }
+    };
+
+    let t = token(&member_jwt).await;
+    let other = format!("at:space/{member}/com.example.room/main");
+    let v = put(
+        &member_jwt,
+        json!([{"space": space, "token": t}, {"space": space, "withdraw": true},
+               {"space": other, "token": "x"}, {"space": "nope", "token": "x"}]),
+    )
+    .await;
+    assert_eq!(
+        v["results"],
+        json!([{"space": space, "status": "ok"}, {"space": other, "status": "notWanted"},
+               {"space": "nope", "status": "invalid"}]),
+        "duplicates fold to the first entry"
+    );
+    assert_eq!(v["appClientId"], json!(client_id));
+    assert_eq!(v["wanted"], json!([]));
+    assert!(v["callAgainBy"].is_string());
+    let held = h.state.store.synced_space(&space).await.unwrap().unwrap();
+    assert!(held.delegated && held.expires_at.is_some(), "{held:?}");
+    assert_eq!(
+        h.state
+            .store
+            .synced_records(&space, None)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.collection == "com.example.note")
+            .count(),
+        1,
+        "synced before ok"
+    );
+
+    // A token spent already: refused, and the copy stays.
+    let v = put(&member_jwt, json!([{"space": space, "token": t}])).await;
+    assert_eq!(v["results"][0]["status"], "refused", "{v}");
+    assert!(h.state.store.synced_space(&space).await.unwrap().is_some());
+
+    // A stranger to every community: notWanted.
+    let v = put(&stranger_jwt, json!([{"space": space, "token": "x"}])).await;
+    assert_eq!(v["results"][0]["status"], "notWanted", "{v}");
+
+    // Withdrawn by its authority: dropped.
+    let v = put(&member_jwt, json!([{"space": space, "withdraw": true}])).await;
+    assert_eq!(v["results"][0]["status"], "withdrawn", "{v}");
+    assert!(h.state.store.synced_space(&space).await.unwrap().is_none());
+
+    // Handed over again, then the member leaves: dropped too.
+    let t = token(&member_jwt).await;
+    let v = put(&member_jwt, json!([{"space": space, "token": t}])).await;
+    assert_eq!(v["results"][0]["status"], "ok", "{v}");
+    let (st, _, _) = app_call(
+        &h,
+        "tools.umbrae.community.leave",
+        &member_jwt,
+        "",
+        Some(json!({"key": "club"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(h.state.store.synced_space(&space).await.unwrap().is_none());
+}

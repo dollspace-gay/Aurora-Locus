@@ -103,6 +103,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   marks a space for the `umbrae-sync` job, which also renews credentials
   and fetches every repo whole daily. A space on this PDS is read in
   process.
+- The Umbrae app takes `tools.umbrae.space.putDelegations`: a member of
+  one of its communities hands it their profile and block spaces with
+  delegation tokens, which it syncs before answering `ok`. It answers
+  `wanted` and `callAgainBy` for renewals, drops a copy on a withdraw by
+  its owner or when the owner leaves its last community, and answers
+  `notWanted` to anyone else and for any other kind of space.
 
 ### Security
 
