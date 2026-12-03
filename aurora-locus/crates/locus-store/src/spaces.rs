@@ -2793,3 +2793,18 @@ impl Store {
         )
     }
 }
+
+impl Store {
+    /// The follow-approved rows of a follower: (owner, at).
+    pub async fn follow_approvals_of(&self, did: &str) -> CoreResult<Vec<(String, i64)>> {
+        on_pool!(
+            self,
+            "SELECT owner, at FROM umbrae_follow_approved WHERE did = $1",
+            |q, ex| sqlx::query_as(q)
+                .bind(did)
+                .fetch_all(ex)
+                .await
+                .map_err(db_err)
+        )
+    }
+}

@@ -130,6 +130,27 @@ async fn items(s: &AppState, caller: &str) -> XrpcResult<Vec<Item>> {
         }
         out.push(row("invite", &key, caller, at, row_unread(at), extra));
     }
+    // Private spaces.
+    for n in super::private::notes(s, caller).await? {
+        let unread = match n.record_times {
+            Some((first_seen, created)) => {
+                !locus_umbrae::umbrae::private::is_read(created, first_seen, seen)
+            }
+            None => row_unread(n.at),
+        };
+        let mut v = n.value;
+        v["isRead"] = json!(!unread);
+        v["indexedAt"] = json!(iso(n.at));
+        out.push(Item {
+            pos: uapp::Position {
+                sort_at_ms: n.at,
+                uri: n.key,
+            },
+            reason: n.reason,
+            unread,
+            value: v,
+        });
+    }
     out.sort_by(|a, b| b.pos.cmp(&a.pos));
     Ok(out)
 }

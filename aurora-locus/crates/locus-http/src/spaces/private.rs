@@ -1196,3 +1196,116 @@ pub(crate) async fn get_timeline(
     }
     Ok(out)
 }
+
+// ---------------------------------------------------------------- notifications
+
+/// A private notification for the caller.
+pub(crate) struct PNote {
+    /// indexedAt (ms).
+    pub at: i64,
+    /// The record's URI, or the row's reason and account.
+    pub key: String,
+    pub reason: &'static str,
+    pub value: Value,
+    /// For a record: when the app first saw it, and its createdAt (ms).
+    pub record_times: Option<(i64, Option<i64>)>,
+}
+
+/// The caller's notifications from the private spaces here: records that
+/// notify it and show to it now (`notification_shown`), the follow
+/// requests waiting on it as an owner, and its approvals while it still
+/// follows.
+pub(crate) async fn notes(s: &AppState, caller: &str) -> XrpcResult<Vec<PNote>> {
+    use locus_umbrae::umbrae::private::NotifyReason;
+    let mut out = Vec::new();
+    let mut views = HashMap::new();
+    for did in s.store.umbrae_private_accounts().await? {
+        let Some(v) = PView::load(s, &did, caller).await? else {
+            continue;
+        };
+        for (u, m, seen) in &v.o.records {
+            if ![
+                "app.bsky.feed.post",
+                "app.bsky.feed.like",
+                "app.bsky.feed.repost",
+            ]
+            .contains(&u.collection())
+                || u.author() == caller
+            {
+                continue;
+            }
+            let Some(t) = up::notify_targets(u, m)
+                .into_iter()
+                .find(|t| t.recipient == caller)
+            else {
+                continue;
+            };
+            if !up::notification_shown(caller, u, v.o.rules.as_ref(), &v.i, &v.i) {
+                continue;
+            }
+            let subject = match &t.reason_subject {
+                None => None,
+                Some(target) => match up::current_subject(&v.o.space, target, |x| v.held(x)) {
+                    Some(Target::Hidden(h)) if v.read(&h) == PrivateRead::Shown => {
+                        Some(h.to_string())
+                    }
+                    Some(Target::Public(p)) => Some(p.to_string()),
+                    _ => continue,
+                },
+            };
+            let Some(r) = v.record(u) else { continue };
+            let created = match m.get("createdAt") {
+                Some(D::Text(c)) => up::parse_datetime_ms(c),
+                _ => None,
+            };
+            let mut value = json!({"uri": r["uri"], "cid": r["cid"], "author": {"did": u.author()},
+                                   "reason": t.reason.as_str(), "record": r["value"]});
+            if t.reason != NotifyReason::Mention
+                && let Some(sub) = subject
+            {
+                value["reasonSubject"] = json!(sub);
+            }
+            out.push(PNote {
+                at: v.sort_at(u),
+                key: u.to_string(),
+                reason: t.reason.as_str(),
+                value,
+                record_times: Some((*seen, created)),
+            });
+        }
+        // Follow requests waiting on the caller, as the owner.
+        if did == caller {
+            let pending = s.store.follow_requests(caller).await?;
+            let others: Vec<String> = pending.iter().map(|(d, _)| d.clone()).collect();
+            let i = Inputs::load(s, &v.o, &others).await?;
+            for (req, at) in pending {
+                if up::follow_request_shown(caller, &req, &i, &i) {
+                    out.push(PNote {
+                        at,
+                        key: format!("follow-request|{req}"),
+                        reason: NotifyReason::FollowRequest.as_str(),
+                        value: json!({"reason": "follow-request", "author": {"did": req}}),
+                        record_times: None,
+                    });
+                }
+            }
+        }
+        views.insert(did, v);
+    }
+    // Approvals, while the caller still follows.
+    for (owner_did, at) in s.store.follow_approvals_of(caller).await? {
+        let Some(v) = views.get(&owner_did) else {
+            continue;
+        };
+        if up::follow_approved_shown(caller, &owner_did, v.o.rules.as_ref(), &v.i, &v.i) {
+            out.push(PNote {
+                at,
+                key: format!("follow-approved|{owner_did}"),
+                reason: NotifyReason::FollowApproved.as_str(),
+                value: json!({"reason": "follow-approved", "author": {"did": owner_did}}),
+                record_times: None,
+            });
+        }
+    }
+    Ok(out)
+}

@@ -3464,6 +3464,16 @@ async fn the_app_keeps_a_private_accounts_followers() {
     assert_eq!(access(&f_jwt).await["state"], "requested");
     let (_, v) = call("listRequests", &o_jwt, String::new(), None).await;
     assert_eq!(v["requests"][0]["did"], json!(f), "{v}");
+    let (_, v, _) = app_call(
+        &h,
+        "tools.umbrae.notification.listNotifications",
+        &o_jwt,
+        "",
+        None,
+    )
+    .await;
+    assert_eq!(v["notifications"][0]["reason"], "follow-request", "{v}");
+    assert_eq!(v["notifications"][0]["author"]["did"], json!(f));
     let (st, _) = call("listRequests", &x_jwt, String::new(), None).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "only the owner lists");
 
@@ -3619,6 +3629,31 @@ async fn the_app_keeps_a_private_accounts_followers() {
     assert!(got.contains(&&json!(post)), "{v}");
     let (_, v) = call("getTimeline", &x_jwt, String::new(), None).await;
     assert_eq!(v["items"], json!([]), "{v}");
+
+    // The owner hears of the reply; the follower of its approval.
+    let notes = |jwt: &str| {
+        let (h, jwt) = (&h, jwt.to_owned());
+        async move {
+            let (st, v, _) = app_call(
+                h,
+                "tools.umbrae.notification.listNotifications",
+                &jwt,
+                "",
+                None,
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+            v["notifications"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| n["reason"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(notes(&o_jwt).await, ["reply"]);
+    assert_eq!(notes(&f_jwt).await, ["follow-approved"]);
+    assert!(notes(&x_jwt).await.is_empty());
 
     // Unfollowing: the approval no longer counts, and the owner is told
     // which key to delete.
