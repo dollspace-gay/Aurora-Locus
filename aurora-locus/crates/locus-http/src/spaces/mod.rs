@@ -6,6 +6,7 @@
 //! [`XrpcError::hidden`], and never log space refs, DIDs or record content.
 
 pub mod app;
+pub mod app_admin;
 pub mod appsync;
 pub mod authorize;
 pub mod community;

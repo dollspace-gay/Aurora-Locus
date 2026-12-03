@@ -90,6 +90,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   spaces (and in process, when it's their host too): nothing for any
   account but the community's labeler, which may write; reads only for its
   own attested client; and only while the space's authority is a writer.
+- `aurora-locus umbrae community put|member|list` (and the admin
+  endpoints `admin.putCommunity`, `admin.setCommunityMember`,
+  `admin.listCommunities`): an operator creates and changes the Umbrae
+  app's communities and names their members and moderators.
 - The Umbrae app serves the community membership methods
   (`tools.umbrae.community.getCommunity`, `listMyCommunities`, `join`,
   `leave`, `listMembers`, `decide`, `invite`, `remove`,

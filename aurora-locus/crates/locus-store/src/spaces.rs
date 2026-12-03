@@ -2852,3 +2852,15 @@ impl Store {
         )
     }
 }
+
+impl Store {
+    /// Every community the Umbrae app keeps, by key.
+    pub async fn communities(&self) -> CoreResult<Vec<Community>> {
+        let rows: Vec<CommunityRow> = on_pool!(
+            self,
+            format!("SELECT {COMMUNITY_COLS} FROM umbrae_community ORDER BY key"),
+            |q, ex| sqlx::query_as(q).fetch_all(ex).await.map_err(db_err)
+        )?;
+        Ok(rows.into_iter().map(Community::from).collect())
+    }
+}

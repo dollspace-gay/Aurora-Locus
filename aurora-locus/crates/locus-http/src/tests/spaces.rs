@@ -3888,3 +3888,68 @@ async fn an_account_moves_its_records_private_and_back() {
         .await;
     assert_eq!(v["value"]["text"], "one", "same key, same record: {v}");
 }
+
+/// The operator's community endpoints: an admin creates a community,
+/// names a moderator, lists them; a moderator-role operator can't.
+#[tokio::test]
+async fn an_admin_creates_communities_and_names_moderators() {
+    let h = harness(false).await;
+    let admin = format!("Bearer {}", h.operator("ad", "admin").await);
+    let moderator = format!("Bearer {}", h.operator("mo", "moderator").await);
+    let (m, _) = account(&h, "commmod").await;
+    let put = "/xrpc/app.nearhorizon.locus.admin.putCommunity";
+    let (st, v) = h
+        .admin_call(
+            "POST",
+            put,
+            &admin,
+            Some(json!({"key": "art", "name": "Art", "joinMode": "request", "listed": true})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        (v["created"].as_bool(), &v["community"]["joinMode"]),
+        (Some(true), &json!("request"))
+    );
+    let (st, _) = h
+        .admin_call(
+            "POST",
+            put,
+            &moderator,
+            Some(json!({"key": "art2", "name": "No"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, v) = h
+        .admin_call(
+            "POST",
+            put,
+            &admin,
+            Some(json!({"key": "Not Valid", "name": "x"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    let (st, v) = h
+        .admin_call(
+            "POST",
+            "/xrpc/app.nearhorizon.locus.admin.setCommunityMember",
+            &admin,
+            Some(json!({"key": "art", "did": m, "role": "writer", "moderator": true})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (_, v) = h
+        .admin_call(
+            "GET",
+            "/xrpc/app.nearhorizon.locus.admin.listCommunities",
+            &admin,
+            None,
+        )
+        .await;
+    assert_eq!(v["communities"][0]["key"], "art", "{v}");
+    assert_eq!(v["communities"][0]["moderators"], json!([m]));
+    assert_eq!(
+        h.state.store.community_member("art", &m).await.unwrap(),
+        Some(("writer".into(), true))
+    );
+}
