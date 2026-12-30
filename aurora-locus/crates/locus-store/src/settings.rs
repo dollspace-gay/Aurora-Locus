@@ -214,13 +214,13 @@ impl Tx {
                 .fetch_one(&mut **t)
                 .await
                 .map_err(db_err)?;
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "INSERT INTO setting (key, value_json, version, updated_at, updated_by) \
                      VALUES (?1, ?2, ?3, {SQLITE_NOW_MS}, ?4) \
                      ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, \
                      version = excluded.version, updated_at = excluded.updated_at, \
                      updated_by = excluded.updated_by"
-                ))
+                )))
                 .bind(key)
                 .bind(&json)
                 .bind(version)
@@ -241,13 +241,13 @@ impl Tx {
                 .fetch_one(&mut **t)
                 .await
                 .map_err(db_err)?;
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "INSERT INTO setting (key, value_json, version, updated_at, updated_by) \
                      VALUES ($1, $2, $3, {PG_NOW_MS}, $4) \
                      ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, \
                      version = excluded.version, updated_at = excluded.updated_at, \
                      updated_by = excluded.updated_by"
-                ))
+                )))
                 .bind(key)
                 .bind(&json)
                 .bind(version)

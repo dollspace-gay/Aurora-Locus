@@ -97,16 +97,16 @@ pub async fn sqlite_to_postgres(src: &Store, dst: &Store) -> CoreResult<CopyRepo
             .collect::<Vec<_>>()
             .join(", ");
         // Rows a fresh schema seeds (singletons) give way to the copied ones.
-        sqlx::query(&format!("DELETE FROM \"{table}\""))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM \"{table}\"")))
             .execute(&mut *tx)
             .await
             .map_err(db_err)?;
         let mut copied = 0u64;
         let mut after = i64::MIN;
         loop {
-            let rows = sqlx::query(&format!(
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "SELECT rowid, {list} FROM \"{table}\" WHERE rowid > {after} ORDER BY rowid LIMIT {BATCH}"
-            ))
+            )))
             .fetch_all(sp)
             .await
             .map_err(db_err)?;
@@ -168,11 +168,12 @@ pub async fn sqlite_to_postgres(src: &Store, dst: &Store) -> CoreResult<CopyRepo
         .await
         .map_err(db_err)?;
         for (col, seq) in serials {
-            let max: Option<i64> =
-                sqlx::query_scalar(&format!("SELECT MAX(\"{col}\") FROM \"{table}\""))
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(db_err)?;
+            let max: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT MAX(\"{col}\") FROM \"{table}\""
+            )))
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
             // (No sqlite_sequence table when nothing uses AUTOINCREMENT.)
             let counter: Option<i64> =
                 sqlx::query_scalar("SELECT seq FROM sqlite_sequence WHERE name = ?1")

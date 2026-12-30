@@ -19,6 +19,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   RUSTSEC-2026-0665 and 0667 to 0669, which Locus's code doesn't reach.
 - p521 0.14.1 and ecdsa 0.17.1 (RUSTSEC-2026-0662). Locus only verifies
   P-521 signatures, so none of its keys were exposed.
+- OAuth clients' RSA signatures are verified with rsa 0.10, which fixes
+  RUSTSEC-2023-0071. That attack needs a private key, and Locus holds no
+  RSA private key. The keys accepted are the same: 2048 to 4096 bits.
+- sqlx 0.9 and SQLite 3.54: opening a database beside a crafted `-wal`
+  file could return uninitialized memory (RUSTSEC-2026-0459). Existing
+  databases open as they are.
+
+### Changed
+
+- A Postgres password read from a `.pgpass` file has its backslash
+  escapes undone, as `psql` does. Only a password written there with an
+  unescaped backslash needs changing.
 
 ## [0.3.0] - 2026-12-03
 

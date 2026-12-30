@@ -498,11 +498,13 @@ async fn fresh_pg(tag: &str) -> Option<String> {
     let base = std::env::var("LOCUS_TEST_POSTGRES_URL").ok()?;
     let admin = sqlx::PgPool::connect(&base).await.unwrap();
     let name = format!("locus_test_force_{tag}_{}", std::process::id());
-    sqlx::query(&format!("DROP DATABASE IF EXISTS {name}"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    sqlx::query(&format!("CREATE DATABASE {name}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {name}"
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
         .execute(&admin)
         .await
         .unwrap();

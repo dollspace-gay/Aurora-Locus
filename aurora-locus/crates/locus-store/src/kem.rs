@@ -72,14 +72,14 @@ impl Tx {
             ),
         );
         let inserted = match self {
-            Tx::Sqlite(t) => sqlx::query(&sqlite)
+            Tx::Sqlite(t) => sqlx::query(sqlx::AssertSqlSafe(sqlite.as_str()))
                 .bind(did)
                 .bind(did_key)
                 .bind(published)
                 .execute(&mut **t)
                 .await
                 .map(|r| r.rows_affected() == 1),
-            Tx::Postgres(t) => sqlx::query(&pg)
+            Tx::Postgres(t) => sqlx::query(sqlx::AssertSqlSafe(pg.as_str()))
                 .bind(did)
                 .bind(did_key)
                 .bind(published)
@@ -132,14 +132,14 @@ impl Tx {
             ),
         );
         match self {
-            Tx::Sqlite(t) => sqlx::query(&sqlite)
+            Tx::Sqlite(t) => sqlx::query(sqlx::AssertSqlSafe(sqlite.as_str()))
                 .bind(did)
                 .bind(published)
                 .bind(unpublishable)
                 .execute(&mut **t)
                 .await
                 .map(|_| ()),
-            Tx::Postgres(t) => sqlx::query(&pg)
+            Tx::Postgres(t) => sqlx::query(sqlx::AssertSqlSafe(pg.as_str()))
                 .bind(did)
                 .bind(published)
                 .bind(unpublishable)
@@ -188,16 +188,20 @@ impl Store {
     pub async fn kem_key(&self, did: &str) -> CoreResult<Option<KemKeyRow>> {
         let row: Option<Row> = match self {
             Store::Sqlite(p) => {
-                sqlx::query_as(&format!("SELECT {COLS} FROM kem_key WHERE did = ?1"))
-                    .bind(did)
-                    .fetch_optional(p)
-                    .await
+                sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "SELECT {COLS} FROM kem_key WHERE did = ?1"
+                )))
+                .bind(did)
+                .fetch_optional(p)
+                .await
             }
             Store::Postgres(p) => {
-                sqlx::query_as(&format!("SELECT {COLS} FROM kem_key WHERE did = $1"))
-                    .bind(did)
-                    .fetch_optional(p)
-                    .await
+                sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "SELECT {COLS} FROM kem_key WHERE did = $1"
+                )))
+                .bind(did)
+                .fetch_optional(p)
+                .await
             }
         }
         .map_err(db_err)?;
@@ -225,20 +229,20 @@ impl Store {
     ) -> CoreResult<Vec<KemKeyRow>> {
         let rows: Vec<Row> = match self {
             Store::Sqlite(p) => {
-                sqlx::query_as(&format!(
+                sqlx::query_as(sqlx::AssertSqlSafe(format!(
                     "SELECT {COLS} FROM kem_key WHERE published_at IS NULL AND did > ?1 \
                  ORDER BY did LIMIT ?2"
-                ))
+                )))
                 .bind(after)
                 .bind(limit)
                 .fetch_all(p)
                 .await
             }
             Store::Postgres(p) => {
-                sqlx::query_as(&format!(
+                sqlx::query_as(sqlx::AssertSqlSafe(format!(
                     "SELECT {COLS} FROM kem_key WHERE published_at IS NULL AND did > $1 \
                  ORDER BY did LIMIT $2"
-                ))
+                )))
                 .bind(after)
                 .bind(limit)
                 .fetch_all(p)
@@ -267,7 +271,7 @@ impl Store {
             |a: &str, b: &str, c: &str| sql.replace("{1}", a).replace("{2}", b).replace("{3}", c);
         match self {
             Store::Sqlite(p) => {
-                sqlx::query_scalar(&fill("?1", "?2", "?3"))
+                sqlx::query_scalar(sqlx::AssertSqlSafe(fill("?1", "?2", "?3")))
                     .bind(after)
                     .bind(limit)
                     .bind(retry)
@@ -275,7 +279,7 @@ impl Store {
                     .await
             }
             Store::Postgres(p) => {
-                sqlx::query_scalar(&fill("$1", "$2", "$3"))
+                sqlx::query_scalar(sqlx::AssertSqlSafe(fill("$1", "$2", "$3")))
                     .bind(after)
                     .bind(limit)
                     .bind(retry)

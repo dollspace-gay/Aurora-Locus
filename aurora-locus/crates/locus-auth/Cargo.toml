@@ -32,7 +32,7 @@ p256 = { version = "0.14", features = ["ecdsa"] }
 k256 = { version = "0.14", features = ["ecdsa"] }
 p384 = { version = "0.14", features = ["ecdsa"] }
 p521 = { version = "0.14", features = ["ecdsa"] }
-rsa = { version = "0.9", features = ["sha2"] }
+rsa.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

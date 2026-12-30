@@ -165,12 +165,12 @@ macro_rules! on_tx {
     ($self:expr, $sqlite:expr, $pg:expr, |$q:ident, $ex:ident| $body:expr) => {
         match $self {
             Tx::Sqlite(t) => {
-                let $q: &str = &$sqlite;
+                let $q = sqlx::AssertSqlSafe::<&str>(&$sqlite);
                 let $ex = &mut **t;
                 $body
             }
             Tx::Postgres(t) => {
-                let $q: &str = &$pg;
+                let $q = sqlx::AssertSqlSafe::<&str>(&$pg);
                 let $ex = &mut **t;
                 $body
             }
@@ -182,11 +182,11 @@ macro_rules! on_pool {
     ($self:expr, $sqlite:expr, $pg:expr, |$q:ident, $pool:ident| $body:expr) => {
         match $self {
             Store::Sqlite($pool) => {
-                let $q: &str = &$sqlite;
+                let $q = sqlx::AssertSqlSafe::<&str>(&$sqlite);
                 $body
             }
             Store::Postgres($pool) => {
-                let $q: &str = &$pg;
+                let $q = sqlx::AssertSqlSafe::<&str>(&$pg);
                 $body
             }
         }
@@ -901,8 +901,20 @@ impl Store {
         ] {
             let q = sql(q, self.is_postgres());
             let rows: Vec<(String,)> = match self {
-                Store::Sqlite(p) => sqlx::query_as(&q).bind(first).bind(last).fetch_all(p).await,
-                Store::Postgres(p) => sqlx::query_as(&q).bind(first).bind(last).fetch_all(p).await,
+                Store::Sqlite(p) => {
+                    sqlx::query_as(sqlx::AssertSqlSafe(q.as_str()))
+                        .bind(first)
+                        .bind(last)
+                        .fetch_all(p)
+                        .await
+                }
+                Store::Postgres(p) => {
+                    sqlx::query_as(sqlx::AssertSqlSafe(q.as_str()))
+                        .bind(first)
+                        .bind(last)
+                        .fetch_all(p)
+                        .await
+                }
             }
             .map_err(db_err)?;
             out.extend(rows.into_iter().map(|(k,)| k));

@@ -10,7 +10,7 @@ fn pair(all: &[Backend]) -> Option<(&Store, &Store)> {
     Some((src, &pg.store))
 }
 
-async fn sqlite_value(src: &Store, q: &str) -> i64 {
+async fn sqlite_value(src: &Store, q: &'static str) -> i64 {
     let Store::Sqlite(p) = src else {
         unreachable!()
     };

@@ -29,12 +29,12 @@ macro_rules! on_tx {
         match $self {
             Tx::Sqlite(t) => {
                 let sqlite = lite(&pg);
-                let $q: &str = &sqlite;
+                let $q = sqlx::AssertSqlSafe::<&str>(&sqlite);
                 let $ex = &mut **t;
                 $body
             }
             Tx::Postgres(t) => {
-                let $q: &str = &pg;
+                let $q = sqlx::AssertSqlSafe::<&str>(&pg);
                 let $ex = &mut **t;
                 $body
             }
@@ -48,12 +48,12 @@ macro_rules! on_pool {
         match $self {
             Store::Sqlite(p) => {
                 let sqlite = lite(&pg);
-                let $q: &str = &sqlite;
+                let $q = sqlx::AssertSqlSafe::<&str>(&sqlite);
                 let $ex = p;
                 $body
             }
             Store::Postgres(p) => {
-                let $q: &str = &pg;
+                let $q = sqlx::AssertSqlSafe::<&str>(&pg);
                 let $ex = p;
                 $body
             }
@@ -202,13 +202,13 @@ impl Tx {
         let sql = format!("SELECT {SPACE_COLS} FROM space WHERE uri = $1");
         let row: Option<SpaceRow> = match self {
             Tx::Sqlite(t) => {
-                sqlx::query_as(&lite(&sql))
+                sqlx::query_as(sqlx::AssertSqlSafe(lite(&sql)))
                     .bind(uri)
                     .fetch_optional(&mut **t)
                     .await
             }
             Tx::Postgres(t) => {
-                sqlx::query_as(&format!("{sql} FOR UPDATE"))
+                sqlx::query_as(sqlx::AssertSqlSafe(format!("{sql} FOR UPDATE")))
                     .bind(uri)
                     .fetch_optional(&mut **t)
                     .await

@@ -206,14 +206,18 @@ impl Store {
     /// Current database time in ms since the epoch.
     pub async fn now_ms(&self) -> CoreResult<i64> {
         match self {
-            Self::Sqlite(p) => sqlx::query_scalar(&format!("SELECT {SQLITE_NOW_MS}"))
-                .fetch_one(p)
-                .await
-                .map_err(db_err),
-            Self::Postgres(p) => sqlx::query_scalar(&format!("SELECT {PG_NOW_MS}"))
-                .fetch_one(p)
-                .await
-                .map_err(db_err),
+            Self::Sqlite(p) => {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT {SQLITE_NOW_MS}")))
+                    .fetch_one(p)
+                    .await
+                    .map_err(db_err)
+            }
+            Self::Postgres(p) => {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT {PG_NOW_MS}")))
+                    .fetch_one(p)
+                    .await
+                    .map_err(db_err)
+            }
         }
     }
 
@@ -266,20 +270,20 @@ impl Tx {
     /// transaction ends; on SQLite the transaction already holds the write lock.
     pub async fn fence(&mut self, token: &LeaseToken) -> CoreResult<()> {
         let held: Option<i64> = match self {
-            Self::Sqlite(t) => sqlx::query_scalar(&format!(
+            Self::Sqlite(t) => sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT 1 FROM job_lease WHERE name = ?1 AND holder = ?2 AND epoch = ?3 \
                  AND expires_at > {SQLITE_NOW_MS}"
-            ))
+            )))
             .bind(&token.name)
             .bind(&token.holder)
             .bind(token.epoch)
             .fetch_optional(&mut **t)
             .await
             .map_err(db_err)?,
-            Self::Postgres(t) => sqlx::query_scalar(&format!(
+            Self::Postgres(t) => sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT 1::bigint FROM job_lease WHERE name = $1 AND holder = $2 AND epoch = $3 \
                  AND expires_at > {PG_NOW_MS} FOR SHARE"
-            ))
+            )))
             .bind(&token.name)
             .bind(&token.holder)
             .bind(token.epoch)
@@ -306,10 +310,10 @@ impl Tx {
     ) -> CoreResult<()> {
         let detail = detail.map(|d| d.to_string());
         match self {
-            Self::Sqlite(t) => sqlx::query(&format!(
+            Self::Sqlite(t) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO audit_log (at, actor, action, target, detail_json) \
                  VALUES ({SQLITE_NOW_MS}, ?1, ?2, ?3, ?4)"
-            ))
+            )))
             .bind(actor)
             .bind(action)
             .bind(target)
@@ -318,10 +322,10 @@ impl Tx {
             .await
             .map(|_| ())
             .map_err(db_err),
-            Self::Postgres(t) => sqlx::query(&format!(
+            Self::Postgres(t) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO audit_log (at, actor, action, target, detail_json) \
                  VALUES ({PG_NOW_MS}, $1, $2, $3, $4)"
-            ))
+            )))
             .bind(actor)
             .bind(action)
             .bind(target)

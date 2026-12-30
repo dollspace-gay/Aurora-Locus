@@ -140,6 +140,11 @@ can use its own features: advisory locks, `FOR UPDATE` and `LISTEN/NOTIFY`
 on Postgres, `BEGIN IMMEDIATE` on SQLite. Handlers call `Store` methods and
 never write SQL.
 
+Values are always bound. SQL text that isn't a literal is built only from
+constants, placeholders, and table and column names fixed in the code or
+read from the database's own schema. It's marked `AssertSqlSafe`, which
+`sqlx` requires for it; nothing from a request may go in it.
+
 ### What comes from proto-blue
 
 Locus uses proto-blue, a Rust atproto library, for syntax types (DIDs,

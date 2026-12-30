@@ -95,11 +95,12 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 tempfile = "3"
 rpassword = "7"
 sha1 = "0.10"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 data-encoding = "2"
 url = "2"
 futures = "0.3"
 hickory-resolver = "0.26"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "sqlite", "postgres", "migrate", "macros"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "sqlite", "postgres", "migrate", "macros"] }
 
 [patch.crates-io]
 # dollspace-gay/proto-blue `main` at the merge of PR #15: the lazily loaded

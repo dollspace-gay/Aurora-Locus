@@ -275,7 +275,7 @@ async fn test_database(dir: &std::path::Path) -> DatabaseUrl {
     };
     let admin = sqlx::PgPool::connect(&admin_url).await.unwrap();
     let db = format!("locus_test_{}", hex::encode(rand::random::<[u8; 8]>()));
-    sqlx::query(&format!("CREATE DATABASE {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
         .execute(&admin)
         .await
         .unwrap();

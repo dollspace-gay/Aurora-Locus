@@ -37,10 +37,10 @@ impl Store {
                 .execute(&mut *t)
                 .await
                 .map_err(db_err)?;
-                let epoch = sqlx::query_scalar(&format!(
+                let epoch = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                     "UPDATE job_lease SET holder = ?2, epoch = epoch + 1, expires_at = {SQLITE_NOW_MS} + ?3 \
                      WHERE name = ?1 AND (expires_at <= {SQLITE_NOW_MS} OR holder = ?2) RETURNING epoch"
-                ))
+                )))
                 .bind(name)
                 .bind(holder)
                 .bind(ttl_ms)
@@ -60,10 +60,10 @@ impl Store {
                 .execute(&mut *t)
                 .await
                 .map_err(db_err)?;
-                let epoch = sqlx::query_scalar(&format!(
+                let epoch = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                     "UPDATE job_lease SET holder = $2, epoch = epoch + 1, expires_at = {PG_NOW_MS} + $3 \
                      WHERE name = $1 AND (expires_at <= {PG_NOW_MS} OR holder = $2) RETURNING epoch"
-                ))
+                )))
                 .bind(name)
                 .bind(holder)
                 .bind(ttl_ms)
@@ -87,10 +87,10 @@ impl Store {
     pub async fn renew_lease(&self, token: &LeaseToken) -> CoreResult<bool> {
         let ttl_ms = ttl_ms(token.ttl);
         let rows = match self {
-            Self::Sqlite(p) => sqlx::query(&format!(
+            Self::Sqlite(p) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE job_lease SET expires_at = {SQLITE_NOW_MS} + ?4 \
                  WHERE name = ?1 AND holder = ?2 AND epoch = ?3 AND expires_at > {SQLITE_NOW_MS}"
-            ))
+            )))
             .bind(&token.name)
             .bind(&token.holder)
             .bind(token.epoch)
@@ -99,10 +99,10 @@ impl Store {
             .await
             .map_err(db_err)?
             .rows_affected(),
-            Self::Postgres(p) => sqlx::query(&format!(
+            Self::Postgres(p) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE job_lease SET expires_at = {PG_NOW_MS} + $4 \
                  WHERE name = $1 AND holder = $2 AND epoch = $3 AND expires_at > {PG_NOW_MS}"
-            ))
+            )))
             .bind(&token.name)
             .bind(&token.holder)
             .bind(token.epoch)
@@ -166,15 +166,15 @@ impl Store {
     pub async fn live_slot_holders(&self, family: &str) -> CoreResult<Vec<String>> {
         let pattern = format!("{family}/%");
         match self {
-            Self::Sqlite(p) => sqlx::query_scalar(&format!(
+            Self::Sqlite(p) => sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT DISTINCT holder FROM job_lease WHERE name LIKE ?1 AND expires_at > {SQLITE_NOW_MS}"
-            ))
+            )))
             .bind(pattern)
             .fetch_all(p)
             .await,
-            Self::Postgres(p) => sqlx::query_scalar(&format!(
+            Self::Postgres(p) => sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT DISTINCT holder FROM job_lease WHERE name LIKE $1 AND expires_at > {PG_NOW_MS}"
-            ))
+            )))
             .bind(pattern)
             .fetch_all(p)
             .await,

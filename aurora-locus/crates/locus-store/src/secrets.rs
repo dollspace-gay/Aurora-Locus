@@ -145,10 +145,10 @@ impl Tx {
         let mac = key.check_mac();
         let row: (String, Vec<u8>) = match self {
             Tx::Sqlite(t) => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "INSERT INTO master_key_check (id, key_id, source_kind, mac, created_at) \
                      VALUES (1, ?1, ?2, ?3, {SQLITE_NOW_MS}) ON CONFLICT (id) DO NOTHING"
-                ))
+                )))
                 .bind(&key_id)
                 .bind(key.source().as_str())
                 .bind(&mac)
@@ -161,10 +161,10 @@ impl Tx {
                     .map_err(db_err)?
             }
             Tx::Postgres(t) => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "INSERT INTO master_key_check (id, key_id, source_kind, mac, created_at) \
                      VALUES (1, $1, $2, $3, {PG_NOW_MS}) ON CONFLICT (id) DO NOTHING"
-                ))
+                )))
                 .bind(&key_id)
                 .bind(key.source().as_str())
                 .bind(&mac)
@@ -197,19 +197,19 @@ impl Tx {
         self.ensure_master_key(key).await?;
         let sealed = key.seal(&secret_aad(name), plaintext)?;
         match self {
-            Tx::Sqlite(t) => sqlx::query(&format!(
+            Tx::Sqlite(t) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO secret (name, sealed, updated_at) VALUES (?1, ?2, {SQLITE_NOW_MS}) \
                  ON CONFLICT (name) DO UPDATE SET sealed = excluded.sealed, updated_at = excluded.updated_at"
-            ))
+            )))
             .bind(name)
             .bind(&sealed)
             .execute(&mut **t)
             .await
             .map(|_| ()),
-            Tx::Postgres(t) => sqlx::query(&format!(
+            Tx::Postgres(t) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO secret (name, sealed, updated_at) VALUES ($1, $2, {PG_NOW_MS}) \
                  ON CONFLICT (name) DO UPDATE SET sealed = excluded.sealed, updated_at = excluded.updated_at"
-            ))
+            )))
             .bind(name)
             .bind(&sealed)
             .execute(&mut **t)
@@ -230,19 +230,19 @@ impl Tx {
         self.ensure_master_key(key).await?;
         let sealed = key.seal(&secret_aad(name), plaintext)?;
         match self {
-            Tx::Sqlite(t) => sqlx::query(&format!(
+            Tx::Sqlite(t) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO secret (name, sealed, updated_at) VALUES (?1, ?2, {SQLITE_NOW_MS}) \
                  ON CONFLICT (name) DO NOTHING"
-            ))
+            )))
             .bind(name)
             .bind(&sealed)
             .execute(&mut **t)
             .await
             .map(|r| r.rows_affected() == 1),
-            Tx::Postgres(t) => sqlx::query(&format!(
+            Tx::Postgres(t) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO secret (name, sealed, updated_at) VALUES ($1, $2, {PG_NOW_MS}) \
                  ON CONFLICT (name) DO NOTHING"
-            ))
+            )))
             .bind(name)
             .bind(&sealed)
             .execute(&mut **t)
@@ -263,20 +263,20 @@ impl Tx {
         self.ensure_master_key(key).await?;
         let sealed = key.seal(&signing_key_aad(did), private_key)?;
         match self {
-            Tx::Sqlite(t) => sqlx::query(&format!(
+            Tx::Sqlite(t) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO signing_key (did, key_type, sealed, created_at) VALUES (?1, ?2, ?3, {SQLITE_NOW_MS}) \
                  ON CONFLICT (did) DO UPDATE SET key_type = excluded.key_type, sealed = excluded.sealed"
-            ))
+            )))
             .bind(did)
             .bind(key_type)
             .bind(&sealed)
             .execute(&mut **t)
             .await
             .map(|_| ()),
-            Tx::Postgres(t) => sqlx::query(&format!(
+            Tx::Postgres(t) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO signing_key (did, key_type, sealed, created_at) VALUES ($1, $2, $3, {PG_NOW_MS}) \
                  ON CONFLICT (did) DO UPDATE SET key_type = excluded.key_type, sealed = excluded.sealed"
-            ))
+            )))
             .bind(did)
             .bind(key_type)
             .bind(&sealed)
