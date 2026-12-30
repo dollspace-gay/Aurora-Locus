@@ -5,7 +5,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256, Sha384, Sha512};
+use sha2::{Digest, Sha256};
 
 /// The algorithms the reference verifies (`VERIFY_ALGOS`).
 pub const VERIFY_ALGS: &[&str] = &[
@@ -85,6 +85,9 @@ impl Jws {
     }
 }
 
+/// The largest RSA modulus accepted (the smallest is 2048 bits).
+const MAX_RSA_BITS: usize = 4096;
+
 /// A public key from a JWK.
 #[derive(Clone)]
 pub enum PublicJwk {
@@ -92,7 +95,7 @@ pub enum PublicJwk {
     K256(k256::ecdsa::VerifyingKey),
     P384(p384::ecdsa::VerifyingKey),
     P521(Box<p521::ecdsa::VerifyingKey>),
-    Rsa(rsa::RsaPublicKey),
+    Rsa(rsa::PublicKey),
 }
 
 impl std::fmt::Debug for PublicJwk {
@@ -192,9 +195,10 @@ impl PublicJwk {
                         .and_then(Value::as_str)
                         .ok_or_else(|| err("JWK \"e\" missing"))?,
                 )?;
-                let key = rsa::RsaPublicKey::new(
-                    rsa::BigUint::from_bytes_be(&n),
-                    rsa::BigUint::from_bytes_be(&e),
+                let key = rsa::PublicKey::new_with_size_limits(
+                    rsa::BoxedUint::from_be_slice_vartime(&n),
+                    rsa::BoxedUint::from_be_slice_vartime(&e),
+                    1..=MAX_RSA_BITS,
                 )
                 .map_err(|_| err("Invalid RSA key"))?;
                 if rsa::traits::PublicKeyParts::size(&key) * 8 < 2048 {
@@ -208,8 +212,7 @@ impl PublicJwk {
 
     /// Checks `sig` over `input` with `alg`; the algorithm must fit the key.
     pub fn verify(&self, alg: &str, input: &[u8], sig: &[u8]) -> Result<(), JoseError> {
-        // The curve crates and rsa use different versions of `signature`.
-        use p256::ecdsa::signature::Verifier as _;
+        use rsa::sha2::{Sha256, Sha384, Sha512};
         use rsa::signature::Verifier;
         let failed = || err("signature verification failed");
         let mismatch = || err(format!("\"alg\" ({alg}) doesn't fit the key"));
@@ -469,8 +472,7 @@ mod tests {
 
     #[test]
     fn other_algorithms_verify() {
-        use p256::ecdsa::signature::Signer as _;
-        use rsa::signature::{RandomizedSigner, SignatureEncoding, Signer};
+        use rsa::signature::Signer;
         let input = b"header.payload";
         // ES256K, including a high-S signature.
         let k = <k256::ecdsa::SigningKey as k256::elliptic_curve::Generate>::generate();
@@ -491,19 +493,114 @@ mod tests {
             .unwrap()
             .verify("ES384", input, &sig.to_bytes())
             .unwrap();
-        // RS256 and PS256.
-        let private = rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048).unwrap();
-        let public_key = private.to_public_key();
+    }
+
+    #[test]
+    fn rsa_algorithms_verify() {
+        use rsa::sha2::{Sha256, Sha384, Sha512};
+        use rsa::signature::{SignatureEncoding, Signer};
         use rsa::traits::PublicKeyParts;
-        let jwk = json!({"kty": "RSA", "n": b64(&public_key.n().to_bytes_be()), "e": b64(&public_key.e().to_bytes_be())});
+        let input = b"header.payload";
+        let private =
+            rsa::PrivateKey::new(&mut p256::elliptic_curve::common::getrandom::SysRng, 2048)
+                .unwrap();
+        let public_key = private.to_public_key();
+        let jwk =
+            json!({"kty": "RSA", "n": b64(&public_key.n_bytes()), "e": b64(&public_key.e_bytes())});
         let public = PublicJwk::from_jwk(jwk.as_object().unwrap()).unwrap();
-        let rs = rsa::pkcs1v15::SigningKey::<Sha256>::new(private.clone()).sign(input);
-        public.verify("RS256", input, &rs.to_vec()).unwrap();
-        assert!(public.verify("RS384", input, &rs.to_vec()).is_err());
-        let ps = rsa::pss::SigningKey::<Sha256>::new(private)
-            .sign_with_rng(&mut rand::rngs::OsRng, input);
-        public.verify("PS256", input, &ps.to_vec()).unwrap();
-        assert!(public.verify("ES256", input, &ps.to_vec()).is_err());
+        let signed = [
+            (
+                "RS256",
+                rsa::pkcs1v15::SigningKey::<Sha256>::new(private.clone())
+                    .sign(input)
+                    .to_vec(),
+            ),
+            (
+                "RS384",
+                rsa::pkcs1v15::SigningKey::<Sha384>::new(private.clone())
+                    .sign(input)
+                    .to_vec(),
+            ),
+            (
+                "RS512",
+                rsa::pkcs1v15::SigningKey::<Sha512>::new(private.clone())
+                    .sign(input)
+                    .to_vec(),
+            ),
+            (
+                "PS256",
+                rsa::pss::SigningKey::<Sha256>::new(private.clone())
+                    .sign(input)
+                    .to_vec(),
+            ),
+            (
+                "PS384",
+                rsa::pss::SigningKey::<Sha384>::new(private.clone())
+                    .sign(input)
+                    .to_vec(),
+            ),
+            (
+                "PS512",
+                rsa::pss::SigningKey::<Sha512>::new(private.clone())
+                    .sign(input)
+                    .to_vec(),
+            ),
+        ];
+        for (alg, sig) in &signed {
+            // Each signature verifies under its own algorithm only.
+            for (other, _) in &signed {
+                assert_eq!(
+                    public.verify(other, input, sig).is_ok(),
+                    alg == other,
+                    "{alg} as {other}"
+                );
+            }
+            assert!(public.verify("ES256", input, sig).is_err());
+            assert!(public.verify(alg, b"other", sig).is_err());
+            let mut flipped = sig.clone();
+            flipped[100] ^= 1;
+            assert!(public.verify(alg, input, &flipped).is_err());
+            assert!(public.verify(alg, input, &sig[1..]).is_err());
+            let padded = [&[0], sig.as_slice()].concat();
+            assert!(public.verify(alg, input, &padded).is_err());
+            assert!(public.verify(alg, input, &[]).is_err());
+        }
+        // PSS salts must be as long as the digest.
+        let short_salt = rsa::pss::SigningKey::<Sha256>::new_with_salt_len(private, 20)
+            .sign(input)
+            .to_vec();
+        assert!(public.verify("PS256", input, &short_salt).is_err());
+    }
+
+    #[test]
+    fn rsa_keys_have_size_and_exponent_limits() {
+        // An odd modulus of `bits` bits (never factored, only measured).
+        let parse = |bits: usize, e: &[u8]| {
+            let mut n = vec![0u8; bits.div_ceil(8)];
+            n[0] = 1 << ((bits - 1) % 8);
+            *n.last_mut().unwrap() |= 1;
+            let jwk = json!({"kty": "RSA", "n": b64(&n), "e": b64(e)});
+            PublicJwk::from_jwk(jwk.as_object().unwrap())
+                .map(|_| ())
+                .map_err(|e| e.0)
+        };
+        let f4 = [1, 0, 1];
+        let small = Err("RSA keys must be at least 2048 bits".to_owned());
+        let invalid = Err("Invalid RSA key".to_owned());
+        assert_eq!(parse(512, &f4), small);
+        assert_eq!(parse(1024, &f4), small);
+        assert_eq!(parse(2040, &f4), small);
+        assert_eq!(parse(2048, &f4), Ok(()));
+        assert_eq!(parse(3072, &f4), Ok(()));
+        assert_eq!(parse(4096, &f4), Ok(()));
+        assert_eq!(parse(4097, &f4), invalid);
+        assert_eq!(parse(8192, &f4), invalid);
+        // Exponents: odd, from 3 to 2^33 - 1.
+        assert_eq!(parse(2048, &[3]), Ok(()));
+        assert_eq!(parse(2048, &[1, 0xff, 0xff, 0xff, 0xff]), Ok(()));
+        for e in [&[][..], &[0], &[1], &[2], &[2, 0, 0, 0, 1], &[1; 9]] {
+            assert_eq!(parse(2048, e), invalid, "{e:?}");
+        }
     }
 
     #[test]

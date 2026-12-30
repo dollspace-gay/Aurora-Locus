@@ -3,9 +3,10 @@
 
 [advisories]
 ignore = [
-    # rsa: the Marvin attack recovers a private key from decryption or
-    # signing timing. Locus only verifies OAuth clients' RSA signatures with
-    # their public keys; it holds no RSA private key.
+    # rsa 0.9: the Marvin attack recovers a private key from decryption or
+    # signing timing. Locus uses rsa 0.10, which has the fix, and only to
+    # verify OAuth clients' signatures. 0.9 is in Cargo.lock through
+    # sqlx-mysql 0.8, which Locus never builds; sqlx 0.9 drops it.
     "RUSTSEC-2023-0071",
     # libsqlite3-sys (bundled SQLite before 3.54.0): opening a database with
     # a crafted -wal file can return uninitialized memory. Locus opens only
