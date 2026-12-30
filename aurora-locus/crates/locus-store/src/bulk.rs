@@ -51,12 +51,12 @@ macro_rules! on_tx {
     ($self:expr, $sqlite:expr, $pg:expr, |$q:ident, $ex:ident| $body:expr) => {
         match $self {
             Tx::Sqlite(t) => {
-                let $q: &str = &$sqlite;
+                let $q = sqlx::AssertSqlSafe::<&str>(&$sqlite);
                 let $ex = &mut **t;
                 $body
             }
             Tx::Postgres(t) => {
-                let $q: &str = &$pg;
+                let $q = sqlx::AssertSqlSafe::<&str>(&$pg);
                 let $ex = &mut **t;
                 $body
             }
@@ -68,11 +68,11 @@ macro_rules! on_pool {
     ($self:expr, $sqlite:expr, $pg:expr, |$q:ident, $pool:ident| $body:expr) => {
         match $self {
             Store::Sqlite($pool) => {
-                let $q: &str = &$sqlite;
+                let $q = sqlx::AssertSqlSafe::<&str>(&$sqlite);
                 $body
             }
             Store::Postgres($pool) => {
-                let $q: &str = &$pg;
+                let $q = sqlx::AssertSqlSafe::<&str>(&$pg);
                 $body
             }
         }

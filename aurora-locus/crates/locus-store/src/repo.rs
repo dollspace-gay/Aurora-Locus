@@ -88,12 +88,12 @@ impl Tx {
 
     pub async fn set_repo_root(&mut self, did: &str, root: &RepoRoot) -> CoreResult<()> {
         match self {
-            Tx::Sqlite(t) => sqlx::query(&format!(
+            Tx::Sqlite(t) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO repo_root (did, commit_cid, rev, data_cid, updated_at) \
                  VALUES (?1, ?2, ?3, ?4, {SQLITE_NOW_MS}) ON CONFLICT (did) DO UPDATE SET \
                  commit_cid = excluded.commit_cid, rev = excluded.rev, data_cid = excluded.data_cid, \
                  updated_at = excluded.updated_at"
-            ))
+            )))
             .bind(did)
             .bind(&root.commit_cid)
             .bind(&root.rev)
@@ -101,12 +101,12 @@ impl Tx {
             .execute(&mut **t)
             .await
             .map(|_| ()),
-            Tx::Postgres(t) => sqlx::query(&format!(
+            Tx::Postgres(t) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO repo_root (did, commit_cid, rev, data_cid, updated_at) \
                  VALUES ($1, $2, $3, $4, {PG_NOW_MS}) ON CONFLICT (did) DO UPDATE SET \
                  commit_cid = excluded.commit_cid, rev = excluded.rev, data_cid = excluded.data_cid, \
                  updated_at = excluded.updated_at"
-            ))
+            )))
             .bind(did)
             .bind(&root.commit_cid)
             .bind(&root.rev)
@@ -226,22 +226,22 @@ impl Tx {
             } else {
                 let dec = -d.delta;
                 let rows = match self {
-                    Tx::Sqlite(t) => sqlx::query(&format!(
+                    Tx::Sqlite(t) => sqlx::query(sqlx::AssertSqlSafe(format!(
                         "UPDATE repo_block SET ref_count = ref_count - ?3, \
                          zero_since = CASE WHEN ref_count - ?3 = 0 THEN {SQLITE_NOW_MS} ELSE zero_since END \
                          WHERE did = ?1 AND cid = ?2 AND ref_count >= ?3"
-                    ))
+                    )))
                     .bind(did)
                     .bind(&d.cid)
                     .bind(dec)
                     .execute(&mut **t)
                     .await
                     .map(|r| r.rows_affected()),
-                    Tx::Postgres(t) => sqlx::query(&format!(
+                    Tx::Postgres(t) => sqlx::query(sqlx::AssertSqlSafe(format!(
                         "UPDATE repo_block SET ref_count = ref_count - $3, \
                          zero_since = CASE WHEN ref_count - $3 = 0 THEN {PG_NOW_MS} ELSE zero_since END \
                          WHERE did = $1 AND cid = $2 AND ref_count >= $3"
-                    ))
+                    )))
                     .bind(did)
                     .bind(&d.cid)
                     .bind(dec)
@@ -305,11 +305,11 @@ impl Tx {
         for c in changes {
             match c {
                 RecordChange::Put { collection, rkey, cid } => match self {
-                    Tx::Sqlite(t) => sqlx::query(&format!(
+                    Tx::Sqlite(t) => sqlx::query(sqlx::AssertSqlSafe(format!(
                         "INSERT INTO record (did, collection, rkey, cid, rev, indexed_at) \
                          VALUES (?1, ?2, ?3, ?4, ?5, {SQLITE_NOW_MS}) ON CONFLICT (did, collection, rkey) \
                          DO UPDATE SET cid = excluded.cid, rev = excluded.rev, indexed_at = excluded.indexed_at"
-                    ))
+                    )))
                     .bind(did)
                     .bind(collection)
                     .bind(rkey)
@@ -318,11 +318,11 @@ impl Tx {
                     .execute(&mut **t)
                     .await
                     .map(|_| ()),
-                    Tx::Postgres(t) => sqlx::query(&format!(
+                    Tx::Postgres(t) => sqlx::query(sqlx::AssertSqlSafe(format!(
                         "INSERT INTO record (did, collection, rkey, cid, rev, indexed_at) \
                          VALUES ($1, $2, $3, $4, $5, {PG_NOW_MS}) ON CONFLICT (did, collection, rkey) \
                          DO UPDATE SET cid = excluded.cid, rev = excluded.rev, indexed_at = excluded.indexed_at"
-                    ))
+                    )))
                     .bind(did)
                     .bind(collection)
                     .bind(rkey)
@@ -362,17 +362,17 @@ impl Tx {
         payload: &[u8],
     ) -> CoreResult<i64> {
         match self {
-            Tx::Sqlite(t) => sqlx::query_scalar(&format!(
+            Tx::Sqlite(t) => sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO outbox (did, kind, payload, created_at) VALUES (?1, ?2, ?3, {SQLITE_NOW_MS}) RETURNING id"
-            ))
+            )))
             .bind(did)
             .bind(kind)
             .bind(payload)
             .fetch_one(&mut **t)
             .await,
-            Tx::Postgres(t) => sqlx::query_scalar(&format!(
+            Tx::Postgres(t) => sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO outbox (did, kind, payload, created_at) VALUES ($1, $2, $3, {PG_NOW_MS}) RETURNING id"
-            ))
+            )))
             .bind(did)
             .bind(kind)
             .bind(payload)
@@ -395,21 +395,21 @@ impl Store {
     /// were deleted.
     pub async fn gc_zero_blocks(&self, grace_ms: i64, limit: i64) -> CoreResult<u64> {
         match self {
-            Self::Sqlite(p) => sqlx::query(&format!(
+            Self::Sqlite(p) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DELETE FROM repo_block WHERE rowid IN (SELECT rowid FROM repo_block \
                  WHERE ref_count = 0 AND zero_since < {SQLITE_NOW_MS} - ?1 LIMIT ?2) \
                  AND ref_count = 0"
-            ))
+            )))
             .bind(grace_ms)
             .bind(limit)
             .execute(p)
             .await
             .map(|r| r.rows_affected()),
-            Self::Postgres(p) => sqlx::query(&format!(
+            Self::Postgres(p) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DELETE FROM repo_block WHERE ctid IN (SELECT ctid FROM repo_block \
                  WHERE ref_count = 0 AND zero_since < {PG_NOW_MS} - $1 LIMIT $2) \
                  AND ref_count = 0 AND zero_since < {PG_NOW_MS} - $1"
-            ))
+            )))
             .bind(grace_ms)
             .bind(limit)
             .execute(p)
@@ -492,7 +492,7 @@ impl Store {
         };
         match self {
             Self::Sqlite(p) => {
-                sqlx::query_as(&q(["?1", "?2", "?3", "?4", "?5"]))
+                sqlx::query_as(sqlx::AssertSqlSafe(q(["?1", "?2", "?3", "?4", "?5"])))
                     .bind(did)
                     .bind(after)
                     .bind(since)
@@ -502,14 +502,20 @@ impl Store {
                     .await
             }
             Self::Postgres(p) => {
-                sqlx::query_as(&q(["$1", "$2::text", "$3::text", "$4", "$5::bigint"]))
-                    .bind(did)
-                    .bind(after)
-                    .bind(since)
-                    .bind(limit)
-                    .bind(live_at_ms)
-                    .fetch_all(p)
-                    .await
+                sqlx::query_as(sqlx::AssertSqlSafe(q([
+                    "$1",
+                    "$2::text",
+                    "$3::text",
+                    "$4",
+                    "$5::bigint",
+                ])))
+                .bind(did)
+                .bind(after)
+                .bind(since)
+                .bind(limit)
+                .bind(live_at_ms)
+                .fetch_all(p)
+                .await
             }
         }
         .map_err(db_err)
@@ -534,7 +540,7 @@ impl Store {
         };
         match self {
             Self::Sqlite(p) => {
-                sqlx::query_as(&q(["?1", "?2", "?3"]))
+                sqlx::query_as(sqlx::AssertSqlSafe(q(["?1", "?2", "?3"])))
                     .bind(at)
                     .bind(did)
                     .bind(limit)
@@ -542,7 +548,7 @@ impl Store {
                     .await
             }
             Self::Postgres(p) => {
-                sqlx::query_as(&q(["$1::bigint", "$2::text", "$3"]))
+                sqlx::query_as(sqlx::AssertSqlSafe(q(["$1::bigint", "$2::text", "$3"])))
                     .bind(at)
                     .bind(did)
                     .bind(limit)
@@ -573,7 +579,7 @@ impl Store {
         };
         match self {
             Self::Sqlite(p) => {
-                sqlx::query_scalar(&q(["?1", "?2", "?3", "?4"]))
+                sqlx::query_scalar(sqlx::AssertSqlSafe(q(["?1", "?2", "?3", "?4"])))
                     .bind(did)
                     .bind(since)
                     .bind(cursor)
@@ -582,7 +588,7 @@ impl Store {
                     .await
             }
             Self::Postgres(p) => {
-                sqlx::query_scalar(&q(["$1", "$2::text", "$3::text", "$4"]))
+                sqlx::query_scalar(sqlx::AssertSqlSafe(q(["$1", "$2::text", "$3::text", "$4"])))
                     .bind(did)
                     .bind(since)
                     .bind(cursor)
@@ -609,7 +615,7 @@ impl Store {
         };
         match self {
             Self::Sqlite(p) => {
-                sqlx::query_as(&q(["?1", "?2", "?3"]))
+                sqlx::query_as(sqlx::AssertSqlSafe(q(["?1", "?2", "?3"])))
                     .bind(did)
                     .bind(collection)
                     .bind(rkey)
@@ -617,7 +623,7 @@ impl Store {
                     .await
             }
             Self::Postgres(p) => {
-                sqlx::query_as(&q(["$1", "$2", "$3"]))
+                sqlx::query_as(sqlx::AssertSqlSafe(q(["$1", "$2", "$3"])))
                     .bind(did)
                     .bind(collection)
                     .bind(rkey)
@@ -649,7 +655,7 @@ impl Store {
         };
         match self {
             Self::Sqlite(p) => {
-                sqlx::query_as(&q(["?1", "?2", "?3", "?4"]))
+                sqlx::query_as(sqlx::AssertSqlSafe(q(["?1", "?2", "?3", "?4"])))
                     .bind(did)
                     .bind(collection)
                     .bind(cursor)
@@ -658,7 +664,7 @@ impl Store {
                     .await
             }
             Self::Postgres(p) => {
-                sqlx::query_as(&q(["$1", "$2", "$3::text", "$4"]))
+                sqlx::query_as(sqlx::AssertSqlSafe(q(["$1", "$2", "$3::text", "$4"])))
                     .bind(did)
                     .bind(collection)
                     .bind(cursor)
@@ -678,14 +684,14 @@ impl Store {
         let q = crate::blob::sql(q, self.is_postgres());
         match self {
             Self::Sqlite(p) => {
-                sqlx::query_scalar(&q)
+                sqlx::query_scalar(sqlx::AssertSqlSafe(q.as_str()))
                     .bind(did)
                     .bind(cid)
                     .fetch_optional(p)
                     .await
             }
             Self::Postgres(p) => {
-                sqlx::query_scalar(&q)
+                sqlx::query_scalar(sqlx::AssertSqlSafe(q.as_str()))
                     .bind(did)
                     .bind(cid)
                     .fetch_optional(p)
@@ -750,8 +756,18 @@ impl Store {
             )
         };
         match self {
-            Self::Sqlite(p) => sqlx::query_as(&sql("?1")).bind(did).fetch_optional(p).await,
-            Self::Postgres(p) => sqlx::query_as(&sql("$1")).bind(did).fetch_optional(p).await,
+            Self::Sqlite(p) => {
+                sqlx::query_as(sqlx::AssertSqlSafe(sql("?1")))
+                    .bind(did)
+                    .fetch_optional(p)
+                    .await
+            }
+            Self::Postgres(p) => {
+                sqlx::query_as(sqlx::AssertSqlSafe(sql("$1")))
+                    .bind(did)
+                    .fetch_optional(p)
+                    .await
+            }
         }
         .map_err(db_err)
     }
@@ -794,7 +810,7 @@ impl Store {
         );
         match self {
             Store::Sqlite(p) => {
-                sqlx::query_as(&q)
+                sqlx::query_as(sqlx::AssertSqlSafe(q.as_str()))
                     .bind(did)
                     .bind(c)
                     .bind(r)
@@ -803,7 +819,7 @@ impl Store {
                     .await
             }
             Store::Postgres(p) => {
-                sqlx::query_as(&q)
+                sqlx::query_as(sqlx::AssertSqlSafe(q.as_str()))
                     .bind(did)
                     .bind(c)
                     .bind(r)
@@ -825,12 +841,12 @@ impl Tx {
             matches!(self, Tx::Postgres(_)),
         );
         match self {
-            Tx::Sqlite(t) => sqlx::query(&q)
+            Tx::Sqlite(t) => sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(did)
                 .execute(&mut **t)
                 .await
                 .map(|r| r.rows_affected()),
-            Tx::Postgres(t) => sqlx::query(&q)
+            Tx::Postgres(t) => sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(did)
                 .execute(&mut **t)
                 .await
@@ -857,7 +873,7 @@ impl Tx {
         );
         let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
         match self {
-            Tx::Sqlite(t) => sqlx::query(&q)
+            Tx::Sqlite(t) => sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(did)
                 .bind(cid)
                 .bind(rev)
@@ -866,7 +882,7 @@ impl Tx {
                 .execute(&mut **t)
                 .await
                 .map(|_| ()),
-            Tx::Postgres(t) => sqlx::query(&q)
+            Tx::Postgres(t) => sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(did)
                 .bind(cid)
                 .bind(rev)
@@ -900,14 +916,14 @@ impl Store {
         );
         let fixed = error.is_none();
         match self {
-            Store::Sqlite(p) => sqlx::query(&q)
+            Store::Sqlite(p) => sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(did)
                 .bind(error)
                 .bind(fixed)
                 .execute(p)
                 .await
                 .map(|_| ()),
-            Store::Postgres(p) => sqlx::query(&q)
+            Store::Postgres(p) => sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(did)
                 .bind(error)
                 .bind(fixed)

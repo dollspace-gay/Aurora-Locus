@@ -3,18 +3,6 @@
 
 [advisories]
 ignore = [
-    # rsa 0.9: the Marvin attack recovers a private key from decryption or
-    # signing timing. Locus uses rsa 0.10, which has the fix, and only to
-    # verify OAuth clients' signatures. 0.9 is in Cargo.lock through
-    # sqlx-mysql 0.8, which Locus never builds; sqlx 0.9 drops it.
-    "RUSTSEC-2023-0071",
-    # libsqlite3-sys (bundled SQLite before 3.54.0): opening a database with
-    # a crafted -wal file can return uninitialized memory. Locus opens only
-    # its own database, and with `import reference-pds` the operator's own
-    # reference install; no user can hand it SQLite files. The fix
-    # (libsqlite3-sys 0.39) is outside every sqlx release's range so far
-    # (sqlx-sqlite 0.9.0: < 0.38); drop this once sqlx allows it.
-    "RUSTSEC-2026-0459",
     # curve25519-dalek 4 (through kryphocron's ed25519-dalek 2): a wrong
     # result from scalar multiplication in the AVX-512 backend. That backend
     # is compiled only by a nightly compiler (its `nightly` cfg); Locus

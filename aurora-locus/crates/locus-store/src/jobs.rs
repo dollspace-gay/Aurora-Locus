@@ -27,14 +27,14 @@ impl Store {
     ) -> CoreResult<()> {
         let ok = error.is_none();
         match self {
-            Self::Sqlite(p) => sqlx::query(&format!(
+            Self::Sqlite(p) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO job_state (name, last_run_at, last_ok_at, next_run_at, last_error, runs) \
                  VALUES (?1, {SQLITE_NOW_MS}, CASE WHEN ?2 THEN {SQLITE_NOW_MS} END, ?3, ?4, 1) \
                  ON CONFLICT (name) DO UPDATE SET last_run_at = excluded.last_run_at, \
                  last_ok_at = COALESCE(excluded.last_ok_at, job_state.last_ok_at), \
                  next_run_at = excluded.next_run_at, last_error = excluded.last_error, \
                  runs = job_state.runs + 1"
-            ))
+            )))
             .bind(name)
             .bind(ok)
             .bind(next_run_at)
@@ -42,14 +42,14 @@ impl Store {
             .execute(p)
             .await
             .map(|_| ()),
-            Self::Postgres(p) => sqlx::query(&format!(
+            Self::Postgres(p) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO job_state (name, last_run_at, last_ok_at, next_run_at, last_error, runs) \
                  VALUES ($1, {PG_NOW_MS}, CASE WHEN $2 THEN {PG_NOW_MS} END, $3, $4, 1) \
                  ON CONFLICT (name) DO UPDATE SET last_run_at = excluded.last_run_at, \
                  last_ok_at = COALESCE(excluded.last_ok_at, job_state.last_ok_at), \
                  next_run_at = excluded.next_run_at, last_error = excluded.last_error, \
                  runs = job_state.runs + 1"
-            ))
+            )))
             .bind(name)
             .bind(ok)
             .bind(next_run_at)
@@ -90,8 +90,18 @@ impl Store {
             self.is_postgres(),
         );
         let row: Option<(bool, Option<String>, Option<i64>)> = match self {
-            Self::Sqlite(p) => sqlx::query_as(&q).bind(name).fetch_optional(p).await,
-            Self::Postgres(p) => sqlx::query_as(&q).bind(name).fetch_optional(p).await,
+            Self::Sqlite(p) => {
+                sqlx::query_as(sqlx::AssertSqlSafe(q.as_str()))
+                    .bind(name)
+                    .fetch_optional(p)
+                    .await
+            }
+            Self::Postgres(p) => {
+                sqlx::query_as(sqlx::AssertSqlSafe(q.as_str()))
+                    .bind(name)
+                    .fetch_optional(p)
+                    .await
+            }
         }
         .map_err(db_err)?;
         Ok(
@@ -137,14 +147,14 @@ impl Store {
         );
         let by = paused.then_some(by);
         match self {
-            Self::Sqlite(p) => sqlx::query(&q)
+            Self::Sqlite(p) => sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(name)
                 .bind(paused)
                 .bind(by)
                 .execute(p)
                 .await
                 .map(|r| r.rows_affected()),
-            Self::Postgres(p) => sqlx::query(&q)
+            Self::Postgres(p) => sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(name)
                 .bind(paused)
                 .bind(by)
@@ -164,12 +174,12 @@ impl Store {
             self.is_postgres(),
         );
         match self {
-            Self::Sqlite(p) => sqlx::query(&q)
+            Self::Sqlite(p) => sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(name)
                 .execute(p)
                 .await
                 .map(|r| r.rows_affected()),
-            Self::Postgres(p) => sqlx::query(&q)
+            Self::Postgres(p) => sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(name)
                 .execute(p)
                 .await
@@ -186,12 +196,12 @@ impl Store {
             self.is_postgres(),
         );
         let n = match self {
-            Self::Sqlite(p) => sqlx::query(&q)
+            Self::Sqlite(p) => sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(name)
                 .execute(p)
                 .await
                 .map(|r| r.rows_affected()),
-            Self::Postgres(p) => sqlx::query(&q)
+            Self::Postgres(p) => sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(name)
                 .execute(p)
                 .await

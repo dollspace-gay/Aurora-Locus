@@ -20,7 +20,7 @@ fn pool(s: &AppState) -> &sqlx::SqlitePool {
     p
 }
 
-async fn int(h: &Harness, q: &str) -> i64 {
+async fn int(h: &Harness, q: impl sqlx::SqlSafeStr) -> i64 {
     sqlx::query_scalar(q)
         .fetch_one(pool(&h.state))
         .await
@@ -534,7 +534,9 @@ async fn the_pause_refuses_only_key_setting_writes_and_moves_restart_after_the_f
         assert_ne!(&fresh, old, "restarted with a fresh key");
         let move_epoch = int(
             &h,
-            &format!("SELECT move_epoch FROM blob WHERE did = '{did}' AND cid = '{cid}'"),
+            sqlx::AssertSqlSafe(format!(
+                "SELECT move_epoch FROM blob WHERE did = '{did}' AND cid = '{cid}'"
+            )),
         )
         .await;
         assert_eq!(move_epoch, epoch + 1);

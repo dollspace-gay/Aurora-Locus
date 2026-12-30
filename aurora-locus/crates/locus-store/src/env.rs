@@ -239,20 +239,20 @@ impl Store {
 impl Tx {
     async fn upsert_env_report(&mut self, node_id: &str, key: &str, hash: &str) -> CoreResult<()> {
         match self {
-            Tx::Sqlite(t) => sqlx::query(&format!(
+            Tx::Sqlite(t) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO env_report (node_id, key, hash, reported_at) VALUES (?1, ?2, ?3, {SQLITE_NOW_MS}) \
                  ON CONFLICT (node_id, key) DO UPDATE SET hash = excluded.hash, reported_at = excluded.reported_at"
-            ))
+            )))
             .bind(node_id)
             .bind(key)
             .bind(hash)
             .execute(&mut **t)
             .await
             .map(|_| ()),
-            Tx::Postgres(t) => sqlx::query(&format!(
+            Tx::Postgres(t) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO env_report (node_id, key, hash, reported_at) VALUES ($1, $2, $3, {PG_NOW_MS}) \
                  ON CONFLICT (node_id, key) DO UPDATE SET hash = excluded.hash, reported_at = excluded.reported_at"
-            ))
+            )))
             .bind(node_id)
             .bind(key)
             .bind(hash)
@@ -316,36 +316,36 @@ impl Tx {
         new: &str,
     ) -> CoreResult<bool> {
         let rows = match (self, expected) {
-            (Tx::Sqlite(t), None) => sqlx::query(&format!(
+            (Tx::Sqlite(t), None) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO env_applied (key, hash, applied_at) VALUES (?1, ?2, {SQLITE_NOW_MS}) \
                  ON CONFLICT (key) DO NOTHING"
-            ))
+            )))
             .bind(key)
             .bind(new)
             .execute(&mut **t)
             .await
             .map(|r| r.rows_affected()),
-            (Tx::Sqlite(t), Some(old)) => sqlx::query(&format!(
+            (Tx::Sqlite(t), Some(old)) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE env_applied SET hash = ?2, applied_at = {SQLITE_NOW_MS} WHERE key = ?1 AND hash = ?3"
-            ))
+            )))
             .bind(key)
             .bind(new)
             .bind(old)
             .execute(&mut **t)
             .await
             .map(|r| r.rows_affected()),
-            (Tx::Postgres(t), None) => sqlx::query(&format!(
+            (Tx::Postgres(t), None) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO env_applied (key, hash, applied_at) VALUES ($1, $2, {PG_NOW_MS}) \
                  ON CONFLICT (key) DO NOTHING"
-            ))
+            )))
             .bind(key)
             .bind(new)
             .execute(&mut **t)
             .await
             .map(|r| r.rows_affected()),
-            (Tx::Postgres(t), Some(old)) => sqlx::query(&format!(
+            (Tx::Postgres(t), Some(old)) => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE env_applied SET hash = $2, applied_at = {PG_NOW_MS} WHERE key = $1 AND hash = $3"
-            ))
+            )))
             .bind(key)
             .bind(new)
             .bind(old)

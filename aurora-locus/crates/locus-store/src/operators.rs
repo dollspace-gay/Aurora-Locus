@@ -8,8 +8,8 @@ use crate::{Store, db_err};
 macro_rules! run {
     ($store:expr, $q:expr, $method:ident, $($arg:expr),*) => {
         match $store {
-            Store::Sqlite(p) => sqlx::query_as(&$q)$(.bind($arg))*.$method(p).await,
-            Store::Postgres(p) => sqlx::query_as(&$q)$(.bind($arg))*.$method(p).await,
+            Store::Sqlite(p) => sqlx::query_as(sqlx::AssertSqlSafe::<&str>(&$q))$(.bind($arg))*.$method(p).await,
+            Store::Postgres(p) => sqlx::query_as(sqlx::AssertSqlSafe::<&str>(&$q))$(.bind($arg))*.$method(p).await,
         }
         .map_err(db_err)
     };
@@ -18,8 +18,8 @@ macro_rules! run {
 macro_rules! exec {
     ($store:expr, $q:expr, $($arg:expr),*) => {
         match $store {
-            Store::Sqlite(p) => sqlx::query(&$q)$(.bind($arg))*.execute(p).await.map(|r| r.rows_affected()),
-            Store::Postgres(p) => sqlx::query(&$q)$(.bind($arg))*.execute(p).await.map(|r| r.rows_affected()),
+            Store::Sqlite(p) => sqlx::query(sqlx::AssertSqlSafe::<&str>(&$q))$(.bind($arg))*.execute(p).await.map(|r| r.rows_affected()),
+            Store::Postgres(p) => sqlx::query(sqlx::AssertSqlSafe::<&str>(&$q))$(.bind($arg))*.execute(p).await.map(|r| r.rows_affected()),
         }
         .map_err(db_err)
     };
@@ -111,8 +111,18 @@ impl Store {
             self.is_postgres(),
         );
         match self {
-            Store::Sqlite(p) => sqlx::query_scalar(&q).bind(false).fetch_one(p).await,
-            Store::Postgres(p) => sqlx::query_scalar(&q).bind(false).fetch_one(p).await,
+            Store::Sqlite(p) => {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(q.as_str()))
+                    .bind(false)
+                    .fetch_one(p)
+                    .await
+            }
+            Store::Postgres(p) => {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(q.as_str()))
+                    .bind(false)
+                    .fetch_one(p)
+                    .await
+            }
         }
         .map_err(db_err)
     }

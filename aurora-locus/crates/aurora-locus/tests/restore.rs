@@ -579,11 +579,11 @@ async fn post_restore_checks_objects_ends_migrations_and_raises_the_floor() {
     let name = format!("locus_test_postrestore_{}", std::process::id());
     let empty = format!("{name}_empty");
     for n in [&name, &empty] {
-        sqlx::query(&format!("DROP DATABASE IF EXISTS {n}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {n}")))
             .execute(&admin)
             .await
             .unwrap();
-        sqlx::query(&format!("CREATE DATABASE {n}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {n}")))
             .execute(&admin)
             .await
             .unwrap();
@@ -754,9 +754,11 @@ async fn post_restore_checks_objects_ends_migrations_and_raises_the_floor() {
     assert_eq!(syncs, 1, "a fresh commit and #sync for the active account");
     pool.close().await;
     for n in [&name, &empty] {
-        let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS {n} WITH (FORCE)"))
-            .execute(&admin)
-            .await;
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {n} WITH (FORCE)"
+        )))
+        .execute(&admin)
+        .await;
     }
 }
 

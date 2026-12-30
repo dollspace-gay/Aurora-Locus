@@ -44,7 +44,7 @@ async fn backends() -> Vec<Backend> {
     if let Ok(admin_url) = std::env::var("LOCUS_TEST_POSTGRES_URL") {
         let admin = sqlx::PgPool::connect(&admin_url).await.unwrap();
         let db = format!("locus_test_{}", hex::encode(rand::random::<[u8; 8]>()));
-        sqlx::query(&format!("CREATE DATABASE {db}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
             .execute(&admin)
             .await
             .unwrap();

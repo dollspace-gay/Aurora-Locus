@@ -108,7 +108,7 @@ impl Tx {
             self.pg(),
         );
         for (cid, bytes) in blocks {
-            on_tx!(self, q, |ex| sqlx::query(&q)
+            on_tx!(self, q, |ex| sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(job)
                 .bind(cid)
                 .bind(bytes)
@@ -129,7 +129,7 @@ impl Tx {
             self.pg(),
         );
         for d in deltas {
-            on_tx!(self, q, |ex| sqlx::query(&q)
+            on_tx!(self, q, |ex| sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(job)
                 .bind(&d.cid)
                 .bind(d.content.as_deref())
@@ -154,7 +154,7 @@ impl Tx {
             self.pg(),
         );
         for (collection, rkey, cid) in leaves {
-            on_tx!(self, q, |ex| sqlx::query(&q)
+            on_tx!(self, q, |ex| sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(job)
                 .bind(collection)
                 .bind(rkey)
@@ -191,7 +191,7 @@ impl Tx {
         );
         for (collection, rkey, cid) in leaves {
             for q in [&same, &changed, &gone] {
-                let n = on_tx!(self, q, |ex| sqlx::query(q)
+                let n = on_tx!(self, q, |ex| sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                     .bind(job)
                     .bind(collection)
                     .bind(rkey)
@@ -220,7 +220,7 @@ impl Tx {
             self.pg(),
         );
         for (cid, private) in cids {
-            on_tx!(self, q, |ex| sqlx::query(&q)
+            on_tx!(self, q, |ex| sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(job)
                 .bind(cid)
                 .bind(*private)
@@ -281,7 +281,7 @@ impl Tx {
              ON CONFLICT (job_id, cid) DO NOTHING",
             self.pg(),
         );
-        on_tx!(self, q, |ex| sqlx::query(&q)
+        on_tx!(self, q, |ex| sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
             .bind(job)
             .bind(did)
             .execute(ex)
@@ -295,7 +295,7 @@ impl Tx {
             "UPDATE bulk_job SET new_rev = {2} WHERE id = {1}",
             self.pg(),
         );
-        on_tx!(self, q, |ex| sqlx::query(&q)
+        on_tx!(self, q, |ex| sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
             .bind(job)
             .bind(rev)
             .execute(ex)
@@ -309,7 +309,7 @@ impl Tx {
             "UPDATE bulk_job SET progress_done = {2}, progress_total = {3}, updated_at = {now} WHERE id = {1}",
             self.pg(),
         );
-        on_tx!(self, q, |ex| sqlx::query(&q)
+        on_tx!(self, q, |ex| sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
             .bind(job)
             .bind(done)
             .bind(total)
@@ -326,7 +326,7 @@ impl Tx {
             "UPDATE bulk_job SET error = COALESCE(error, {2}) WHERE id = {1}",
             self.pg(),
         );
-        on_tx!(self, q, |ex| sqlx::query(&q)
+        on_tx!(self, q, |ex| sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
             .bind(job)
             .bind(error)
             .execute(ex)
@@ -337,7 +337,7 @@ impl Tx {
 
     pub async fn set_bulk_notes(&mut self, job: &str, notes: &str) -> CoreResult<()> {
         let q = sql("UPDATE bulk_job SET notes = {2} WHERE id = {1}", self.pg());
-        on_tx!(self, q, |ex| sqlx::query(&q)
+        on_tx!(self, q, |ex| sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
             .bind(job)
             .bind(notes)
             .execute(ex)
@@ -367,12 +367,14 @@ impl Tx {
             ),
             self.pg(),
         );
-        let rows: Vec<(String, Option<Vec<u8>>, i64)> = on_tx!(self, q, |ex| sqlx::query_as(&q)
-            .bind(job)
-            .bind(limit)
-            .fetch_all(ex)
-            .await
-            .map_err(db_err))?;
+        let rows: Vec<(String, Option<Vec<u8>>, i64)> = on_tx!(self, q, |ex| sqlx::query_as(
+            sqlx::AssertSqlSafe(q.as_str())
+        )
+        .bind(job)
+        .bind(limit)
+        .fetch_all(ex)
+        .await
+        .map_err(db_err))?;
         Ok(rows
             .into_iter()
             .map(|(cid, content, delta)| StagedBlock {
@@ -394,7 +396,7 @@ impl Tx {
             self.pg(),
         );
         for cid in cids {
-            on_tx!(self, q, |ex| sqlx::query(&q)
+            on_tx!(self, q, |ex| sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(job)
                 .bind(cid)
                 .bind(applied)
@@ -418,13 +420,15 @@ impl Tx {
              ORDER BY cid LIMIT {3}",
             self.pg(),
         );
-        let rows: Vec<(String, bool, bool)> = on_tx!(self, q, |ex| sqlx::query_as(&q)
-            .bind(job)
-            .bind(after)
-            .bind(limit)
-            .fetch_all(ex)
-            .await
-            .map_err(db_err))?;
+        let rows: Vec<(String, bool, bool)> = on_tx!(self, q, |ex| sqlx::query_as(
+            sqlx::AssertSqlSafe(q.as_str())
+        )
+        .bind(job)
+        .bind(after)
+        .bind(limit)
+        .fetch_all(ex)
+        .await
+        .map_err(db_err))?;
         Ok(rows
             .into_iter()
             .map(|(cid, in_new_tree, applied)| StagedBlob {
@@ -441,12 +445,14 @@ impl Tx {
             "SELECT cid FROM import_blob WHERE job_id = {1} AND applied ORDER BY cid LIMIT {2}",
             self.pg(),
         );
-        on_tx!(self, q, |ex| sqlx::query_scalar(&q)
-            .bind(job)
-            .bind(limit)
-            .fetch_all(ex)
-            .await
-            .map_err(db_err))
+        on_tx!(self, q, |ex| sqlx::query_scalar(sqlx::AssertSqlSafe(
+            q.as_str()
+        ))
+        .bind(job)
+        .bind(limit)
+        .fetch_all(ex)
+        .await
+        .map_err(db_err))
     }
 
     pub async fn mark_import_blob(
@@ -459,7 +465,7 @@ impl Tx {
             "UPDATE import_blob SET applied = {3} WHERE job_id = {1} AND cid = {2}",
             self.pg(),
         );
-        on_tx!(self, q, |ex| sqlx::query(&q)
+        on_tx!(self, q, |ex| sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
             .bind(job)
             .bind(cid)
             .bind(applied)
@@ -480,12 +486,14 @@ impl Tx {
              WHERE job_id = {1} AND NOT applied ORDER BY collection, rkey LIMIT {2}",
             self.pg(),
         );
-        let rows: Vec<RecordRow> = on_tx!(self, q, |ex| sqlx::query_as(&q)
-            .bind(job)
-            .bind(limit)
-            .fetch_all(ex)
-            .await
-            .map_err(db_err))?;
+        let rows: Vec<RecordRow> = on_tx!(self, q, |ex| sqlx::query_as(sqlx::AssertSqlSafe(
+            q.as_str()
+        ))
+        .bind(job)
+        .bind(limit)
+        .fetch_all(ex)
+        .await
+        .map_err(db_err))?;
         Ok(rows
             .into_iter()
             .map(
@@ -510,7 +518,7 @@ impl Tx {
             "UPDATE import_record SET applied = TRUE WHERE job_id = {1} AND collection = {2} AND rkey = {3}",
             self.pg(),
         );
-        on_tx!(self, q, |ex| sqlx::query(&q)
+        on_tx!(self, q, |ex| sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
             .bind(job)
             .bind(collection)
             .bind(rkey)
@@ -532,12 +540,14 @@ impl Tx {
         );
         let mut out = HashMap::new();
         for cid in cids {
-            let bytes: Option<Vec<u8>> = on_tx!(self, q, |ex| sqlx::query_scalar(&q)
-                .bind(job)
-                .bind(cid)
-                .fetch_optional(ex)
-                .await
-                .map_err(db_err))?;
+            let bytes: Option<Vec<u8>> = on_tx!(self, q, |ex| sqlx::query_scalar(
+                sqlx::AssertSqlSafe(q.as_str())
+            )
+            .bind(job)
+            .bind(cid)
+            .fetch_optional(ex)
+            .await
+            .map_err(db_err))?;
             if let Some(b) = bytes {
                 out.insert(cid.clone(), b);
             }
@@ -561,7 +571,7 @@ impl Tx {
                 ),
                 pg,
             );
-            total += on_tx!(self, q, |ex| sqlx::query(&q)
+            total += on_tx!(self, q, |ex| sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(job)
                 .bind(limit)
                 .execute(ex)
@@ -589,12 +599,14 @@ impl Tx {
             ),
             self.pg(),
         );
-        on_tx!(self, q, |ex| sqlx::query_scalar(&q)
-            .bind(did)
-            .bind(cid)
-            .fetch_optional(ex)
-            .await
-            .map_err(db_err))
+        on_tx!(self, q, |ex| sqlx::query_scalar(sqlx::AssertSqlSafe(
+            q.as_str()
+        ))
+        .bind(did)
+        .bind(cid)
+        .fetch_optional(ex)
+        .await
+        .map_err(db_err))
     }
 
     /// Whether any record of the account references the blob.
@@ -603,12 +615,14 @@ impl Tx {
             "SELECT 1 FROM record_blob WHERE did = {1} AND blob_cid = {2} LIMIT 1",
             self.pg(),
         );
-        let r: Option<i32> = on_tx!(self, q, |ex| sqlx::query_scalar(&q)
-            .bind(did)
-            .bind(cid)
-            .fetch_optional(ex)
-            .await
-            .map_err(db_err))?;
+        let r: Option<i32> = on_tx!(self, q, |ex| sqlx::query_scalar(sqlx::AssertSqlSafe(
+            q.as_str()
+        ))
+        .bind(did)
+        .bind(cid)
+        .fetch_optional(ex)
+        .await
+        .map_err(db_err))?;
         Ok(r.is_some())
     }
 }
@@ -632,12 +646,14 @@ impl Store {
             "SELECT content FROM import_block WHERE job_id = {1} AND cid = {2} AND content IS NOT NULL",
             self.pg(),
         );
-        let r: Option<Vec<u8>> = on_pool!(self, |p| sqlx::query_scalar(&q)
-            .bind(job)
-            .bind(cid)
-            .fetch_optional(p)
-            .await
-            .map_err(db_err))?;
+        let r: Option<Vec<u8>> = on_pool!(self, |p| sqlx::query_scalar(sqlx::AssertSqlSafe(
+            q.as_str()
+        ))
+        .bind(job)
+        .bind(cid)
+        .fetch_optional(p)
+        .await
+        .map_err(db_err))?;
         Ok(r)
     }
 
@@ -647,12 +663,14 @@ impl Store {
             "SELECT 1 FROM import_block WHERE job_id = {1} AND cid = {2}",
             self.pg(),
         );
-        let r: Option<i32> = on_pool!(self, |p| sqlx::query_scalar(&q)
-            .bind(job)
-            .bind(cid)
-            .fetch_optional(p)
-            .await
-            .map_err(db_err))?;
+        let r: Option<i32> = on_pool!(self, |p| sqlx::query_scalar(sqlx::AssertSqlSafe(
+            q.as_str()
+        ))
+        .bind(job)
+        .bind(cid)
+        .fetch_optional(p)
+        .await
+        .map_err(db_err))?;
         Ok(r.is_some())
     }
 
@@ -662,12 +680,14 @@ impl Store {
             "SELECT 1 FROM repo_block WHERE did = {1} AND cid = {2} AND ref_count > 0",
             self.pg(),
         );
-        let r: Option<i32> = on_pool!(self, |p| sqlx::query_scalar(&q)
-            .bind(did)
-            .bind(cid)
-            .fetch_optional(p)
-            .await
-            .map_err(db_err))?;
+        let r: Option<i32> = on_pool!(self, |p| sqlx::query_scalar(sqlx::AssertSqlSafe(
+            q.as_str()
+        ))
+        .bind(did)
+        .bind(cid)
+        .fetch_optional(p)
+        .await
+        .map_err(db_err))?;
         Ok(r.is_some())
     }
 
@@ -676,30 +696,36 @@ impl Store {
             "SELECT COUNT(*) FROM import_record WHERE job_id = {1}",
             self.pg(),
         );
-        on_pool!(self, |p| sqlx::query_scalar(&q)
-            .bind(job)
-            .fetch_one(p)
-            .await
-            .map_err(db_err))
+        on_pool!(self, |p| sqlx::query_scalar(sqlx::AssertSqlSafe(
+            q.as_str()
+        ))
+        .bind(job)
+        .fetch_one(p)
+        .await
+        .map_err(db_err))
     }
 
     pub async fn bulk_job_error(&self, job: &str) -> CoreResult<Option<String>> {
         let q = sql("SELECT error FROM bulk_job WHERE id = {1}", self.pg());
-        let r: Option<Option<String>> = on_pool!(self, |p| sqlx::query_scalar(&q)
-            .bind(job)
-            .fetch_optional(p)
-            .await
-            .map_err(db_err))?;
+        let r: Option<Option<String>> = on_pool!(self, |p| sqlx::query_scalar(
+            sqlx::AssertSqlSafe(q.as_str())
+        )
+        .bind(job)
+        .fetch_optional(p)
+        .await
+        .map_err(db_err))?;
         Ok(r.flatten())
     }
 
     pub async fn bulk_job_rev(&self, job: &str) -> CoreResult<Option<String>> {
         let q = sql("SELECT new_rev FROM bulk_job WHERE id = {1}", self.pg());
-        let r: Option<Option<String>> = on_pool!(self, |p| sqlx::query_scalar(&q)
-            .bind(job)
-            .fetch_optional(p)
-            .await
-            .map_err(db_err))?;
+        let r: Option<Option<String>> = on_pool!(self, |p| sqlx::query_scalar(
+            sqlx::AssertSqlSafe(q.as_str())
+        )
+        .bind(job)
+        .fetch_optional(p)
+        .await
+        .map_err(db_err))?;
         Ok(r.flatten())
     }
 
@@ -710,11 +736,12 @@ impl Store {
              FROM bulk_job WHERE did = {1} AND kind = 'import' ORDER BY created_at DESC, id DESC LIMIT 1",
             self.pg(),
         );
-        let r: Option<StatusRow> = on_pool!(self, |p| sqlx::query_as(&q)
-            .bind(did)
-            .fetch_optional(p)
-            .await
-            .map_err(db_err))?;
+        let r: Option<StatusRow> =
+            on_pool!(self, |p| sqlx::query_as(sqlx::AssertSqlSafe(q.as_str()))
+                .bind(did)
+                .fetch_optional(p)
+                .await
+                .map_err(db_err))?;
         Ok(r.map(|r| ImportStatus {
             id: r.0,
             phase: r.1,
@@ -736,7 +763,7 @@ impl Store {
              (SELECT COUNT(DISTINCT blob_cid) FROM record_blob WHERE did = {1})",
             self.pg(),
         );
-        on_pool!(self, |p| sqlx::query_as(&q)
+        on_pool!(self, |p| sqlx::query_as(sqlx::AssertSqlSafe(q.as_str()))
             .bind(did)
             .fetch_one(p)
             .await
@@ -758,13 +785,14 @@ impl Store {
              GROUP BY rb.blob_cid ORDER BY rb.blob_cid LIMIT {3}",
             self.pg(),
         );
-        let rows: Vec<(String, String)> = on_pool!(self, |p| sqlx::query_as(&q)
-            .bind(did)
-            .bind(cursor.unwrap_or(""))
-            .bind(limit)
-            .fetch_all(p)
-            .await
-            .map_err(db_err))?;
+        let rows: Vec<(String, String)> =
+            on_pool!(self, |p| sqlx::query_as(sqlx::AssertSqlSafe(q.as_str()))
+                .bind(did)
+                .bind(cursor.unwrap_or(""))
+                .bind(limit)
+                .fetch_all(p)
+                .await
+                .map_err(db_err))?;
         Ok(rows
             .into_iter()
             .map(|(cid, path)| {

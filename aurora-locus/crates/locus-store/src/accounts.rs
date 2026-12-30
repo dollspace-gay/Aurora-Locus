@@ -203,16 +203,18 @@ impl Tx {
             "INSERT INTO account (did, handle, email, password_hash, created_at, status, did_method) \
              VALUES ($1, $2, $3, $4, {PG_NOW_MS}, $5, $6)"
         );
-        by_backend!(self, sqlite, pg, |q, ex| sqlx::query(&q)
-            .bind(a.did)
-            .bind(a.handle)
-            .bind(a.email)
-            .bind(a.password_hash)
-            .bind(a.status.as_str())
-            .bind(a.did_method)
-            .execute(ex)
-            .await
-            .map(|_| ()))
+        by_backend!(self, sqlite, pg, |q, ex| sqlx::query(sqlx::AssertSqlSafe(
+            q.as_str()
+        ))
+        .bind(a.did)
+        .bind(a.handle)
+        .bind(a.email)
+        .bind(a.password_hash)
+        .bind(a.status.as_str())
+        .bind(a.did_method)
+        .execute(ex)
+        .await
+        .map(|_| ()))
         .map_err(account_conflict)
     }
 
@@ -230,13 +232,15 @@ impl Tx {
             "UPDATE account SET status = $2, status_ref = $3, suspended_until = NULL, \
              deactivated_at = CASE WHEN $2 = 'deactivated' THEN {PG_NOW_MS} ELSE NULL END WHERE did = $1"
         );
-        let rows = by_backend!(self, sqlite, pg, |q, ex| sqlx::query(&q)
-            .bind(did)
-            .bind(status.as_str())
-            .bind(status_ref)
-            .execute(ex)
-            .await
-            .map(|r| r.rows_affected()))
+        let rows = by_backend!(self, sqlite, pg, |q, ex| sqlx::query(sqlx::AssertSqlSafe(
+            q.as_str()
+        ))
+        .bind(did)
+        .bind(status.as_str())
+        .bind(status_ref)
+        .execute(ex)
+        .await
+        .map(|r| r.rows_affected()))
         .map_err(db_err)?;
         if rows == 1 {
             Ok(())
@@ -422,7 +426,7 @@ impl Tx {
             "UPDATE session SET revoked_at = {PG_NOW_MS} WHERE did = $1 AND revoked_at IS NULL{cond_p}"
         );
         by_backend!(self, sqlite, pg, |q, ex| {
-            let mut query = sqlx::query(&q).bind(did);
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(q.as_str())).bind(did);
             if let Some(a) = arg {
                 query = query.bind(a);
             }
@@ -488,12 +492,14 @@ impl Tx {
         let pg = format!(
             "INSERT INTO invite_code_use (code, used_by, used_at) VALUES ($1, $2, {PG_NOW_MS})"
         );
-        by_backend!(self, sqlite, pg, |q, ex| sqlx::query(&q)
-            .bind(code)
-            .bind(used_by)
-            .execute(ex)
-            .await
-            .map(|_| ()))
+        by_backend!(self, sqlite, pg, |q, ex| sqlx::query(sqlx::AssertSqlSafe(
+            q.as_str()
+        ))
+        .bind(code)
+        .bind(used_by)
+        .execute(ex)
+        .await
+        .map(|_| ()))
         .map_err(db_err)
     }
 
@@ -512,14 +518,16 @@ impl Tx {
             "INSERT INTO invite_code (code, available_uses, for_account, created_by, created_at) \
              VALUES ($1, $2, $3, $4, {PG_NOW_MS})"
         );
-        by_backend!(self, sqlite, pg, |q, ex| sqlx::query(&q)
-            .bind(code)
-            .bind(uses)
-            .bind(for_account)
-            .bind(created_by)
-            .execute(ex)
-            .await
-            .map(|_| ()))
+        by_backend!(self, sqlite, pg, |q, ex| sqlx::query(sqlx::AssertSqlSafe(
+            q.as_str()
+        ))
+        .bind(code)
+        .bind(uses)
+        .bind(for_account)
+        .bind(created_by)
+        .execute(ex)
+        .await
+        .map(|_| ()))
         .map_err(db_err)
     }
 }
@@ -536,17 +544,17 @@ impl Store {
     async fn account_where(&self, column: &str, value: &str) -> CoreResult<Option<Account>> {
         let row: Option<AccountRow> = match self {
             Self::Sqlite(p) => {
-                sqlx::query_as(&format!(
+                sqlx::query_as(sqlx::AssertSqlSafe(format!(
                     "SELECT {ACCOUNT_COLS} FROM account WHERE {column} = ?1"
-                ))
+                )))
                 .bind(value)
                 .fetch_optional(p)
                 .await
             }
             Self::Postgres(p) => {
-                sqlx::query_as(&format!(
+                sqlx::query_as(sqlx::AssertSqlSafe(format!(
                     "SELECT {ACCOUNT_COLS} FROM account WHERE {column} = $1"
-                ))
+                )))
                 .bind(value)
                 .fetch_optional(p)
                 .await

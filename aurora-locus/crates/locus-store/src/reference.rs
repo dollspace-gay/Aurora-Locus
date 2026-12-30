@@ -19,8 +19,8 @@ use crate::{Store, Tx, db_err};
 macro_rules! run {
     ($store:expr, $q:expr, $method:ident, $($arg:expr),*) => {
         match $store {
-            Store::Sqlite(p) => sqlx::query_as(&$q)$(.bind($arg))*.$method(p).await,
-            Store::Postgres(p) => sqlx::query_as(&$q)$(.bind($arg))*.$method(p).await,
+            Store::Sqlite(p) => sqlx::query_as(sqlx::AssertSqlSafe::<&str>(&$q))$(.bind($arg))*.$method(p).await,
+            Store::Postgres(p) => sqlx::query_as(sqlx::AssertSqlSafe::<&str>(&$q))$(.bind($arg))*.$method(p).await,
         }
         .map_err(db_err)
     };
@@ -29,8 +29,8 @@ macro_rules! run {
 macro_rules! exec {
     ($store:expr, $q:expr, $($arg:expr),*) => {
         match $store {
-            Store::Sqlite(p) => sqlx::query(&$q)$(.bind($arg))*.execute(p).await.map(|r| r.rows_affected()),
-            Store::Postgres(p) => sqlx::query(&$q)$(.bind($arg))*.execute(p).await.map(|r| r.rows_affected()),
+            Store::Sqlite(p) => sqlx::query(sqlx::AssertSqlSafe::<&str>(&$q))$(.bind($arg))*.execute(p).await.map(|r| r.rows_affected()),
+            Store::Postgres(p) => sqlx::query(sqlx::AssertSqlSafe::<&str>(&$q))$(.bind($arg))*.execute(p).await.map(|r| r.rows_affected()),
         }
         .map_err(db_err)
     };
@@ -39,8 +39,8 @@ macro_rules! exec {
 macro_rules! tx_exec {
     ($tx:expr, $q:expr, $($arg:expr),*) => {
         match $tx {
-            Tx::Sqlite(t) => sqlx::query(&$q)$(.bind($arg))*.execute(&mut **t).await.map(|r| r.rows_affected()),
-            Tx::Postgres(t) => sqlx::query(&$q)$(.bind($arg))*.execute(&mut **t).await.map(|r| r.rows_affected()),
+            Tx::Sqlite(t) => sqlx::query(sqlx::AssertSqlSafe::<&str>(&$q))$(.bind($arg))*.execute(&mut **t).await.map(|r| r.rows_affected()),
+            Tx::Postgres(t) => sqlx::query(sqlx::AssertSqlSafe::<&str>(&$q))$(.bind($arg))*.execute(&mut **t).await.map(|r| r.rows_affected()),
         }
         .map_err(db_err)
     };
@@ -159,17 +159,22 @@ impl Source {
     }
 
     async fn has_column(&self, table: &str, column: &str) -> CoreResult<bool> {
-        let rows = sqlx::query(&format!("PRAGMA table_info(\"{table}\")"))
-            .fetch_all(&self.pool)
-            .await
-            .map_err(db_err)?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA table_info(\"{table}\")"
+        )))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
         Ok(rows
             .iter()
             .any(|r| r.try_get::<String, _>("name").is_ok_and(|n| n == column)))
     }
 
     async fn rows(&self, q: &str) -> CoreResult<Vec<SqliteRow>> {
-        sqlx::query(q).fetch_all(&self.pool).await.map_err(db_err)
+        sqlx::query(sqlx::AssertSqlSafe(q))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)
     }
 
     // ------------------------------------------------------------ actor stores

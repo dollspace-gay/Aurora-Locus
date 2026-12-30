@@ -29,8 +29,18 @@ impl Store {
             self.is_postgres(),
         );
         let rows: Vec<(String, String)> = match self {
-            Store::Sqlite(p) => sqlx::query_as(&q).bind(did).fetch_all(p).await,
-            Store::Postgres(p) => sqlx::query_as(&q).bind(did).fetch_all(p).await,
+            Store::Sqlite(p) => {
+                sqlx::query_as(sqlx::AssertSqlSafe(q.as_str()))
+                    .bind(did)
+                    .fetch_all(p)
+                    .await
+            }
+            Store::Postgres(p) => {
+                sqlx::query_as(sqlx::AssertSqlSafe(q.as_str()))
+                    .bind(did)
+                    .fetch_all(p)
+                    .await
+            }
         }
         .map_err(db_err)?;
         Ok(rows
@@ -53,20 +63,30 @@ impl Tx {
         let pg = matches!(self, Tx::Postgres(_));
         let list = sql("SELECT id, name FROM account_pref WHERE did = {1}", pg);
         let rows: Vec<(i64, String)> = match self {
-            Tx::Sqlite(t) => sqlx::query_as(&list).bind(did).fetch_all(&mut **t).await,
-            Tx::Postgres(t) => sqlx::query_as(&list).bind(did).fetch_all(&mut **t).await,
+            Tx::Sqlite(t) => {
+                sqlx::query_as(sqlx::AssertSqlSafe(list.as_str()))
+                    .bind(did)
+                    .fetch_all(&mut **t)
+                    .await
+            }
+            Tx::Postgres(t) => {
+                sqlx::query_as(sqlx::AssertSqlSafe(list.as_str()))
+                    .bind(did)
+                    .fetch_all(&mut **t)
+                    .await
+            }
         }
         .map_err(db_err)?;
         let del = sql("DELETE FROM account_pref WHERE id = {1}", pg);
         for (id, name) in rows {
             if in_namespace(namespace, &name) && writable(&name) {
                 match self {
-                    Tx::Sqlite(t) => sqlx::query(&del)
+                    Tx::Sqlite(t) => sqlx::query(sqlx::AssertSqlSafe(del.as_str()))
                         .bind(id)
                         .execute(&mut **t)
                         .await
                         .map(|_| ()),
-                    Tx::Postgres(t) => sqlx::query(&del)
+                    Tx::Postgres(t) => sqlx::query(sqlx::AssertSqlSafe(del.as_str()))
                         .bind(id)
                         .execute(&mut **t)
                         .await
@@ -81,7 +101,7 @@ impl Tx {
         );
         for (name, json) in values {
             match self {
-                Tx::Sqlite(t) => sqlx::query(&ins)
+                Tx::Sqlite(t) => sqlx::query(sqlx::AssertSqlSafe(ins.as_str()))
                     .bind(did)
                     .bind(namespace)
                     .bind(name)
@@ -89,7 +109,7 @@ impl Tx {
                     .execute(&mut **t)
                     .await
                     .map(|_| ()),
-                Tx::Postgres(t) => sqlx::query(&ins)
+                Tx::Postgres(t) => sqlx::query(sqlx::AssertSqlSafe(ins.as_str()))
                     .bind(did)
                     .bind(namespace)
                     .bind(name)
@@ -125,7 +145,7 @@ impl Store {
         );
         match self {
             Store::Sqlite(p) => {
-                sqlx::query_as(&q)
+                sqlx::query_as(sqlx::AssertSqlSafe(q.as_str()))
                     .bind(did)
                     .bind(rev)
                     .bind(limit)
@@ -133,7 +153,7 @@ impl Store {
                     .await
             }
             Store::Postgres(p) => {
-                sqlx::query_as(&q)
+                sqlx::query_as(sqlx::AssertSqlSafe(q.as_str()))
                     .bind(did)
                     .bind(rev)
                     .bind(limit)
@@ -153,14 +173,14 @@ impl Store {
         );
         let r: Option<i32> = match self {
             Store::Sqlite(p) => {
-                sqlx::query_scalar(&q)
+                sqlx::query_scalar(sqlx::AssertSqlSafe(q.as_str()))
                     .bind(did)
                     .bind(rev)
                     .fetch_optional(p)
                     .await
             }
             Store::Postgres(p) => {
-                sqlx::query_scalar(&q)
+                sqlx::query_scalar(sqlx::AssertSqlSafe(q.as_str()))
                     .bind(did)
                     .bind(rev)
                     .fetch_optional(p)
@@ -193,7 +213,7 @@ impl Store {
         );
         match self {
             Store::Sqlite(p) => {
-                sqlx::query_as(&q)
+                sqlx::query_as(sqlx::AssertSqlSafe(q.as_str()))
                     .bind(key)
                     .bind(points)
                     .bind(window_ms)
@@ -201,7 +221,7 @@ impl Store {
                     .await
             }
             Store::Postgres(p) => {
-                sqlx::query_as(&q)
+                sqlx::query_as(sqlx::AssertSqlSafe(q.as_str()))
                     .bind(key)
                     .bind(points)
                     .bind(window_ms)
@@ -219,12 +239,12 @@ impl Store {
             self.is_postgres(),
         );
         match self {
-            Store::Sqlite(p) => sqlx::query(&q)
+            Store::Sqlite(p) => sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(limit)
                 .execute(p)
                 .await
                 .map(|r| r.rows_affected()),
-            Store::Postgres(p) => sqlx::query(&q)
+            Store::Postgres(p) => sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
                 .bind(limit)
                 .execute(p)
                 .await

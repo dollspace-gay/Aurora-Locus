@@ -96,7 +96,7 @@ async fn open(pg: Option<&str>) -> (Store, Option<tempfile::TempDir>) {
         Some(admin_url) => {
             let admin = sqlx::PgPool::connect(admin_url).await.unwrap();
             let db = format!("locus_test_{}", hex::encode(rand::random::<[u8; 8]>()));
-            sqlx::query(&format!("CREATE DATABASE {db}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
                 .execute(&admin)
                 .await
                 .unwrap();
