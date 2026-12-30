@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- serde_json 1.0.157: a crafted JSON request body could overflow the
+  stack and stop the server, without signing in (RUSTSEC-2026-0650). It
+  also fixes RUSTSEC-2026-0649 and 0659, which Locus's code doesn't
+  reach.
+- lettre 0.11.26: a long email with very many line breaks took quadratic
+  time to send (RUSTSEC-2026-0666), and STARTTLS was skipped with mail
+  servers that announce it in lower case. It also fixes
+  RUSTSEC-2026-0665 and 0667 to 0669, which Locus's code doesn't reach.
+- p521 0.14.1 and ecdsa 0.17.1 (RUSTSEC-2026-0662). Locus only verifies
+  P-521 signatures, so none of its keys were exposed.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added
